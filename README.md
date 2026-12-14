@@ -62,12 +62,14 @@ send phone "phone.status"
 | `binder.describe` | query | A service's interface and methods, by reflection |
 | `binder.call` | intent | Call any method that takes simple arguments |
 
-The service adds four actions of its own on the desk side:
+The service adds actions of its own on the desk side:
 
 | Action | Class | What it does |
 |---|---|---|
 | `call.mic.on` / `call.mic.off` | intent | Hook the desk mic into each call as it connects (`redirect`, `beep` options); on at start unless `PHONED_CALL_MIC=off` |
 | `call.mic.status` | query | Whether it's on |
+| `toasts.on` / `toasts.off` | intent | Desk toasts for calls and SMS; on at start unless `PHONED_TOASTS=off` |
+| `toasts.test` | intent | Show the toast for a sample `{type, data}` event; nothing happens on the phone until a button is pressed |
 | `events.recent` | query | The last 50 events it published |
 
 Intent, input and system actions are published on `phone.action.executed`
@@ -97,11 +99,29 @@ the agent (`Events.java`):
   overall. Calls are never limited. Excess is counted, not queued.
 - A bounded queue of 200, so a desk that stops collecting can't grow it.
 
-The desk collects every 2 s over the forwarded localhost port, which is not
+The desk collects every second over the forwarded localhost port, which is not
 Bus traffic, and caps what it publishes at 20 a minute. Tested with eight
 notifications from one app inside a minute (one, then a burst of seven):
 four were published, and the other four were counted into a single
 `phone.events.dropped`.
+
+### Toasts
+
+Through the desk's `notify` service (toasts with buttons), the service
+turns the events that need a person into toasts:
+
+| Event | Toast | Buttons |
+|---|---|---|
+| Ringing | Incoming call: name or number (critical, 60 s) | Answer, Decline |
+| Rang out, not declined from the desk | Missed call: name or number | Call back, Text |
+| SMS | SMS from name or number, with the text | Reply, Copy |
+
+The ringing toast is withdrawn as soon as the call is answered or ends,
+wherever that happens. Text and Reply open the conversation in Messages on
+the phone, which is on the desk in the mirror; Copy puts the SMS on the desk
+clipboard, handy for one-time codes. Toasts are driven from the event stream
+before the Bus cap, so a busy minute never hides a call. Notifications from
+other apps stay Bus events only.
 
 Tested on a Pixel 9 Pro XL (Android 17): every query, `clipboard.set`, and
 `binder.call` (`audio.getMode`, `audio.getStreamVolume`,
@@ -184,8 +204,8 @@ desk/applications/    launcher templates (@REPO@ = this checkout)
 
 ## Where it's going
 
-- Desk reactions to events: a toast for an incoming call or SMS, answer or
-  reply from the desk.
+- Reply to an SMS from the desk itself (a text field in the toast or a small
+  scene) instead of the Messages app in the mirror.
 - Complex Binder argument types (Bundles, Intents, Parcelables) for
   `binder.call`, and per-service `.actions` generated from `binder.describe`.
 - Wireless adb, so the phone stays on the Bus away from the cable.

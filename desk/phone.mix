@@ -1,4 +1,4 @@
--- version: 0.2.0
+-- version: 0.3.0
 -- phone.mix: the `phone` Bus service. An adapter (Bus application contract
 -- §8) for the phoned agent running on an Android phone over adb.
 --   mix --serve desk/phone.mix          # registers Bus service "phone"
@@ -27,6 +27,12 @@
 -- mic into each phone call as it connects. On at start unless
 -- PHONED_CALL_MIC=off; call.mic.on / call.mic.off / call.mic.status.
 --
+-- Toasts: through the desk's notify service, a ringing call shows Answer /
+-- Decline, a missed call Call back / Text, an SMS Reply / Copy (Reply and
+-- Text open the thread in Messages, so in the mirror; Copy puts the text on
+-- the desk clipboard). On unless PHONED_TOASTS=off; toasts.on / toasts.off,
+-- toasts.test {type, data} to see one without a real call.
+--
 -- Intent, input and system actions publish phone.action.executed (§5).
 $repo = dirname(dirname(script_path()))
 $JAR = $repo .. "/build/phoned.jar"
@@ -34,14 +40,15 @@ $PHONE_JAR = "/data/local/tmp/phoned-agent.jar"
 $PORT = to_number(env("PHONED_PORT", "27183"))
 $URL = "http://127.0.0.1:" .. $PORT
 $me = serve_name() ?? "phone"
-$POLL_S = 2
+$POLL_S = 1
 $PUBLISH_PER_MIN = 20
 $RECENT_MAX = 50
 
 $state = {run: uuid(), seq: 0, agent_pid: nil, classes: {}, start_after: 0,
   ev_run: "", ev_seq: 0, recent: [],
   pub_window: 0, pub_count: 0, dropped: {}, dropped_at: 0,
-  mic_want: env("PHONED_CALL_MIC", "on") != "off", mic_pid: nil, mic_flags: [], mic_retry: 0}
+  mic_want: env("PHONED_CALL_MIC", "on") != "off", mic_pid: nil, mic_flags: [], mic_retry: 0,
+  toasts_on: env("PHONED_TOASTS", "on") != "off", toasts: {}, ring: nil}
 
 function say($s)
   eprint("phone: " .. $s)
@@ -146,6 +153,7 @@ function poll_events()
   for $e in $v.events
     $item = {type: $e.type, at_ms: $e.at_ms, data: $e.data}
     $state.recent = push_front_capped($state.recent, $item)
+    toast_for($e.type, $e.data)
     publish_guarded($me .. "." .. $e.type, $e.data)
   end
   for $k in keys($v.dropped ?? {})
@@ -168,6 +176,133 @@ function push_front_capped($list, $item)
     push($out, $x)
   end
   return $out
+end
+
+-- ---- desk toasts ----
+-- Incoming calls and SMS become notify toasts with buttons; the press comes
+-- back as notification.answered on notify.changed. $state.toasts maps a
+-- notify id to what it was about. Off with PHONED_TOASTS=off or toasts.off.
+
+function caller($d, $key)
+  $num = $d[$key] ?? ""
+  if $d.name != nil and $d.name != "" then
+    return {who: $d.name, detail: $num}
+  end
+  if $num == "" then
+    return {who: "unknown number", detail: ""}
+  end
+  return {who: $num, detail: ""}
+end
+
+-- Post one toast; returns its notify id or nil.
+function toast($req, $about)
+  global $state
+  if not $state.toasts_on or not port_exists("notify") then
+    return nil
+  end
+  $req.app = "phone"
+  $req.source = $me
+  send notify "notify.send" body=json_encode($req) timeout=5
+  if $rc != 0 or type($result) != "map" or $result.id == nil then
+    say("notify.send failed (rc " .. $rc .. ")")
+    return nil
+  end
+  $state.toasts["" .. $result.id] = $about
+  return $result.id
+end
+
+function toast_close($id)
+  global $state
+  if $id == nil then
+    return
+  end
+  $state.toasts = delete($state.toasts, "" .. $id)
+  send notify "notify.close" body=json_encode({id: $id}) timeout=5
+end
+
+function toast_for($type, $d)
+  global $state
+  if $type == "call.changed" then
+    if $d.state == "ringing" then
+      if $state.ring != nil then
+        toast_close($state.ring.toast)
+      end
+      $c = caller($d, "number")
+      $state.ring = {number: $d.number ?? "", who: $c.who, declined: false, toast: nil}
+      $state.ring.toast = toast({summary: slice("Incoming call: " .. $c.who, 0, 120), body: $c.detail,
+        urgency: "critical", timeout_ms: 60000, thread: "phone-call",
+        actions: [{id: "answer", label: "Answer"}, {id: "decline", label: "Decline"}]},
+        {kind: "ring", number: $d.number ?? ""})
+      return
+    end
+    if $state.ring == nil then
+      return
+    end
+    toast_close($state.ring.toast)
+    $r = $state.ring
+    $state.ring = nil
+    -- Rang and went idle without being picked up, and not declined here: missed.
+    if $d.state == "idle" and $d.previous == "ringing" and not $r.declined then
+      $acts = []
+      if $r.number != "" then
+        $acts = [{id: "callback", label: "Call back"}, {id: "sms", label: "Text"}]
+      end
+      toast({summary: slice("Missed call: " .. $r.who, 0, 120), body: "at " .. date_format(time(), "%H:%M"),
+        thread: "phone-missed", actions: $acts}, {kind: "missed", number: $r.number})
+    end
+    return
+  end
+  if $type == "sms.received" then
+    $c = caller($d, "from")
+    $title = "SMS from " .. $c.who
+    toast({summary: slice($title, 0, 120), body: slice($d.text ?? "", 0, 500), thread: "phone-sms",
+      actions: [{id: "reply", label: "Reply"}, {id: "copy", label: "Copy"}]},
+      {kind: "sms", number: $d.from ?? "", text: $d.text ?? ""})
+  end
+end
+
+-- The human pressed a button on one of our toasts.
+function toast_answered($rec)
+  global $state
+  $key = "" .. $rec.id
+  $about = $state.toasts[$key]
+  if $about == nil or $rec.outcome == nil then
+    return
+  end
+  $state.toasts = delete($state.toasts, $key)
+  $act = $rec.outcome.action
+  $run = nil
+  if $about.kind == "ring" then
+    if $act == "answer" then
+      $run = {id: "call.answer", params: {}}
+    end
+    if $act == "decline" then
+      if $state.ring != nil then
+        $state.ring.declined = true
+        $state.ring.toast = nil
+      end
+      $run = {id: "call.end", params: {}}
+    end
+  end
+  if $about.kind == "missed" and $act == "callback" then
+    $run = {id: "call.dial", params: {number: $about.number}}
+  end
+  if ($about.kind == "missed" and $act == "sms") or ($about.kind == "sms" and $act == "reply") then
+    -- Opens the thread in Messages on the phone, i.e. in the mirror.
+    $run = {id: "url.open", params: {url: "sms:" .. $about.number}}
+  end
+  if $about.kind == "sms" and $act == "copy" then
+    send clipd "clipboard.set" body=json_encode({mime: "text/plain", data: $about.text}) timeout=5
+    say("SMS copied to the desk clipboard (rc " .. $rc .. ")")
+    return
+  end
+  if $run == nil then
+    return
+  end
+  $r = agent("/execute", $run, false)
+  $ok = $r.ok and $r.value.ok
+  say("toast " .. $about.kind .. "/" .. $act .. " -> " .. $run.id .. (if $ok then " ok" else " failed: " .. json_encode($r) end))
+  announce($run.id, $run.params, if $ok then $r.value.result else nil end)
 end
 
 -- ---- call mic ----
@@ -220,6 +355,11 @@ $DESK_ACTIONS = [
       properties: {redirect: {type: "boolean"}, beep: {type: "boolean"}}}},
   {id: "call.mic.off", label: "Stop using the desk mic on phone calls", class: "intent", schema: nil},
   {id: "call.mic.status", label: "Whether the desk mic is hooked to phone calls", class: "query", schema: nil},
+  {id: "toasts.on", label: "Show desk toasts for incoming calls, missed calls and SMS", class: "intent", schema: nil},
+  {id: "toasts.off", label: "Stop showing desk toasts for the phone", class: "intent", schema: nil},
+  {id: "toasts.test", label: "Show a sample toast as if this event had arrived (no call or SMS is made)", class: "intent",
+    schema: {type: "object", additionalProperties: false, required: ["type"],
+      properties: {type: {enum: ["call.changed", "sms.received"]}, data: {type: "object"}}}},
   {id: "events.recent", label: "The phone's recent calls, SMS and notifications as published on the Bus", class: "query",
     schema: {type: "object", additionalProperties: false, properties: {limit: {type: "integer"}}}}
 ]
@@ -259,6 +399,17 @@ function desk_execute($id, $p)
   end
   if $id == "call.mic.status" then
     return {ok: true, result: mic_status()}
+  end
+  if $id == "toasts.on" or $id == "toasts.off" then
+    $state.toasts_on = $id == "toasts.on"
+    return {ok: true, result: {on: $state.toasts_on, notify: port_exists("notify")}}
+  end
+  if $id == "toasts.test" then
+    if $p.type != "call.changed" and $p.type != "sms.received" then
+      return {ok: false, error_code: "ARGUMENT", message: "type is call.changed or sms.received"}
+    end
+    toast_for($p.type, $p.data ?? {})
+    return {ok: true, result: {toasts: $state.toasts, ring: $state.ring}}
   end
   if $id == "events.recent" then
     $n = $p.limit ?? 20
@@ -398,5 +549,18 @@ on proc.exited
   end
 end
 
+on notification.answered
+  toast_answered($event.args)
+end
+
+on notification.closed
+  -- Dismissed, expired or withdrawn: forget it.
+  $k = "" .. ($event.args.id ?? "")
+  if $state.toasts[$k] != nil then
+    $state.toasts = delete($state.toasts, $k)
+  end
+end
+
+subscribe("notify.changed")
 $poll_timer = interval($POLL_S, "phoned-poll")
 say("serving as " .. $me .. " on " .. $URL)
