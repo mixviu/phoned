@@ -25,7 +25,7 @@ of the one test that needs a live call. Expect sharp edges.
 | Phone desk | Terminal and phone mirror side by side on the current workspace; one key | `desk/phone-desk.mix`, launcher `phoned-desk` |
 | Mirror | Screen, keyboard, mouse and two-way clipboard | scrcpy (`phoned-mirror`) |
 | Call audio in | The caller's voice through the desk's speakers or headphones | scrcpy `--audio-source=voice-call-downlink` (`phoned-callaudio`) |
-| Call mic out | The desk microphone in place of the phone's, on every call | `desk/call-mic.mix watch` plus the phone agent (`phoned-callmic`) |
+| Call mic out | The desk microphone in place of the phone's, on every call | the `phone` service runs `desk/call-mic.mix watch` (`call.mic.on`/`off`) |
 | `phone` Bus service | The phone's actions on the Bus, for scripts, keys and agents | `desk/phone.mix` under `mix --serve` (`phoned-bus`) plus the agent |
 
 ## The `phone` Bus service
@@ -62,8 +62,46 @@ send phone "phone.status"
 | `binder.describe` | query | A service's interface and methods, by reflection |
 | `binder.call` | intent | Call any method that takes simple arguments |
 
+The service adds four actions of its own on the desk side:
+
+| Action | Class | What it does |
+|---|---|---|
+| `call.mic.on` / `call.mic.off` | intent | Hook the desk mic into each call as it connects (`redirect`, `beep` options); on at start unless `PHONED_CALL_MIC=off` |
+| `call.mic.status` | query | Whether it's on |
+| `events.recent` | query | The last 50 events it published |
+
 Intent, input and system actions are published on `phone.action.executed`
 (contract §5).
+
+### Events
+
+What happens on the phone is published on the Bus:
+
+| Topic | Body |
+|---|---|
+| `phone.call.changed` | `{state, previous, number?, name?}`: idle, ringing, offhook; the number and contact name when ringing |
+| `phone.sms.received` | `{id, from, name?, date, text}` |
+| `phone.notification.posted` | `{package, app, key, title, text}` |
+| `phone.events.dropped` | `{counts}`: what the flood guard held back, at most once a minute |
+
+A phone produces a lot of noise, so the flood guard sits at the source, in
+the agent (`Events.java`):
+
+- Only changes are reported, never the state found at start.
+- Notifications: no ongoing ones, none without a title or text, no re-posts
+  of unchanged content, and none from ignored packages. By default those are
+  the system UI, Google Play services, and the SMS and phone apps, whose news
+  already arrives as `sms.received` and `call.changed`. Set
+  `PHONED_NOTIFY_IGNORE` (comma-separated packages) to change the list.
+- At most 4 events a minute per source (an app, or an SMS sender) and 30
+  overall. Calls are never limited. Excess is counted, not queued.
+- A bounded queue of 200, so a desk that stops collecting can't grow it.
+
+The desk collects every 2 s over the forwarded localhost port, which is not
+Bus traffic, and caps what it publishes at 20 a minute. Tested with eight
+notifications from one app inside a minute (one, then a burst of seven):
+four were published, and the other four were counted into a single
+`phone.events.dropped`.
 
 Tested on a Pixel 9 Pro XL (Android 17): every query, `clipboard.set`, and
 `binder.call` (`audio.getMode`, `audio.getStreamVolume`,
@@ -146,9 +184,8 @@ desk/applications/    launcher templates (@REPO@ = this checkout)
 
 ## Where it's going
 
-- Events: publish incoming calls, SMS and notifications on the Bus as they
-  happen, rather than only answering queries.
-- Fold the call mic into the service as `call.mic` actions.
+- Desk reactions to events: a toast for an incoming call or SMS, answer or
+  reply from the desk.
 - Complex Binder argument types (Bundles, Intents, Parcelables) for
   `binder.call`, and per-service `.actions` generated from `binder.describe`.
 - Wireless adb, so the phone stays on the Bus away from the cable.

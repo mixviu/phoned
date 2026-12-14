@@ -1,4 +1,4 @@
--- version: 0.1.0
+-- version: 0.2.0
 -- phone.mix: the `phone` Bus service. An adapter (Bus application contract
 -- §8) for the phoned agent running on an Android phone over adb.
 --   mix --serve desk/phone.mix          # registers Bus service "phone"
@@ -8,25 +8,46 @@
 --   send phone "phone.execute" body=$req               # $req = {id, params}
 --   send phone "phone.status"
 --
--- On the first request (and after the agent dies or the phone is replugged)
--- it pushes build/phoned.jar to the phone as phoned-agent.jar, starts
--- `phoned.Main serve` there through adb, and forwards PHONED_PORT (default
--- 27183) on 127.0.0.1 to the agent's Android socket "phoned". Each request
--- is one small HTTP exchange with the agent, so nothing is held open here.
--- After an intent, input or system action it publishes
--- phone.action.executed (contract §5).
+-- The agent: on the first request (and after the agent dies or the phone is
+-- replugged) this pushes build/phoned.jar to the phone as phoned-agent.jar,
+-- starts `phoned.Main serve` there through adb, and forwards PHONED_PORT
+-- (default 27183) on 127.0.0.1 to the agent's Android socket "phoned". Each
+-- request is one small HTTP exchange with the agent.
+--
+-- Events: every 2 s it collects what the agent noticed and publishes
+--   phone.call.changed        {state, previous, number?, name?}
+--   phone.sms.received        {id, from, name?, date, text}
+--   phone.notification.posted {package, app, key, title, text}
+--   phone.events.dropped      {counts}  (at most once a minute)
+-- The agent filters and rate-limits at the source (Events.java); this side
+-- adds a global cap of PUBLISH_PER_MIN, counting the excess into
+-- phone.events.dropped. The polling is localhost HTTP, never Bus traffic.
+--
+-- Call mic: the service runs desk/call-mic.mix watch, which hooks the desk
+-- mic into each phone call as it connects. On at start unless
+-- PHONED_CALL_MIC=off; call.mic.on / call.mic.off / call.mic.status.
+--
+-- Intent, input and system actions publish phone.action.executed (§5).
 $repo = dirname(dirname(script_path()))
 $JAR = $repo .. "/build/phoned.jar"
 $PHONE_JAR = "/data/local/tmp/phoned-agent.jar"
 $PORT = to_number(env("PHONED_PORT", "27183"))
 $URL = "http://127.0.0.1:" .. $PORT
 $me = serve_name() ?? "phone"
+$POLL_S = 2
+$PUBLISH_PER_MIN = 20
+$RECENT_MAX = 50
 
-$state = {run: uuid(), seq: 0, agent_pid: nil, classes: {}}
+$state = {run: uuid(), seq: 0, agent_pid: nil, classes: {}, start_after: 0,
+  ev_run: "", ev_seq: 0, recent: [],
+  pub_window: 0, pub_count: 0, dropped: {}, dropped_at: 0,
+  mic_want: env("PHONED_CALL_MIC", "on") != "off", mic_pid: nil, mic_flags: [], mic_retry: 0}
 
 function say($s)
   eprint("phone: " .. $s)
 end
+
+-- ---- the agent ----
 
 -- One HTTP exchange with the agent; nil when it isn't answering.
 function agent_call($path, $body, $timeout)
@@ -38,6 +59,7 @@ function agent_call($path, $body, $timeout)
 end
 
 function start_agent()
+  global $state
   $dev = run_argv(["adb", "get-state"], {timeout: 10})
   if trim($dev.stdout) != "device" then
     return "no phone on adb (adb devices): " .. trim($dev.stderr .. $dev.stdout)
@@ -69,10 +91,17 @@ function start_agent()
 end
 
 -- The agent's reply to $path, starting the agent first if it isn't up.
--- Returns {ok, value} or {ok: false, error_code, message}.
-function agent($path, $body)
+-- Returns {ok, value} or {ok: false, error_code, message}. $quiet: don't try
+-- to start the agent more than once every 30 s (the event poller uses it, so
+-- an unplugged phone isn't hammered).
+function agent($path, $body, $quiet)
+  global $state
   $r = agent_call($path, $body, 30)
   if $r == nil then
+    if $quiet and time() < $state.start_after then
+      return {ok: false, error_code: "UNAVAILABLE", message: "agent down; retrying shortly"}
+    end
+    $state.start_after = time() + 30
     $err = start_agent()
     if $err != nil then
       return {ok: false, error_code: "UNAVAILABLE", message: $err}
@@ -85,20 +114,206 @@ function agent($path, $body)
   return {ok: true, value: $r}
 end
 
-function remember_classes($rows)
-  for $a in $rows
-    $state.classes[$a.id] = $a.class
+-- ---- events ----
+
+function publish_guarded($topic, $data)
+  global $state
+  $now = time()
+  if $now - $state.pub_window >= 60 then
+    $state.pub_window = $now
+    $state.pub_count = 0
+  end
+  if $state.pub_count >= $PUBLISH_PER_MIN then
+    $state.dropped["bus-cap"] = ($state.dropped["bus-cap"] ?? 0) + 1
+    return
+  end
+  $state.pub_count = $state.pub_count + 1
+  publish($topic, json_encode($data))
+end
+
+function poll_events()
+  global $state
+  $r = agent("/events", {since: $state.ev_seq, run: $state.ev_run}, true)
+  if not $r.ok then
+    return
+  end
+  $v = $r.value
+  if $v.run != $state.ev_run then
+    -- A new agent run: its queue starts afresh.
+    $state.ev_run = $v.run
+  end
+  $state.ev_seq = $v.seq
+  for $e in $v.events
+    $item = {type: $e.type, at_ms: $e.at_ms, data: $e.data}
+    $state.recent = push_front_capped($state.recent, $item)
+    publish_guarded($me .. "." .. $e.type, $e.data)
+  end
+  for $k in keys($v.dropped ?? {})
+    $state.dropped[$k] = ($state.dropped[$k] ?? 0) + $v.dropped[$k]
+  end
+  if len($state.dropped) > 0 and time() - $state.dropped_at >= 60 then
+    $state.dropped_at = time()
+    publish($me .. ".events.dropped", json_encode({counts: $state.dropped}))
+    say("dropped events: " .. json_encode($state.dropped))
+    $state.dropped = {}
   end
 end
 
-on phone.actions desc "What the phone can do: the action list (Bus application contract §3)"
-  $r = agent("/actions", {})
-  if not $r.ok then
-    reply(20, {error_code: $r.error_code, message: $r.message})
+function push_front_capped($list, $item)
+  $out = [$item]
+  for $x in $list
+    if len($out) >= $RECENT_MAX then
+      return $out
+    end
+    push($out, $x)
+  end
+  return $out
+end
+
+-- ---- call mic ----
+
+function mic_start()
+  global $state
+  if $state.mic_pid != nil and process_alive($state.mic_pid) then
     return
   end
-  remember_classes($r.value.actions)
-  reply($r.value)
+  $argv = ["/opt/mix/bin/mix", $repo .. "/desk/call-mic.mix", "watch"]
+  for $f in $state.mic_flags
+    push($argv, $f)
+  end
+  $state.mic_pid = spawn($argv, {exit_event: true, tag: "phoned-callmic"})
+  say("call mic on (pid " .. $state.mic_pid .. ", " .. join($argv, " ") .. ")")
+end
+
+-- call-mic.mix waits in run_pipeline, which ends when its stages do; stop
+-- the stages (parec, adb) and it exits by itself.
+function mic_stop()
+  global $state
+  $pid = $state.mic_pid
+  $state.mic_pid = nil
+  if $pid == nil or not process_alive($pid) then
+    return
+  end
+  $kids = trim(run_argv(["pgrep", "-P", "" .. $pid]).stdout)
+  if $kids != "" then
+    for $k in split($kids, "\n")
+      kill(to_number($k), 15)
+    end
+  end
+  sleep(0.5)
+  if process_alive($pid) then
+    kill($pid, 9)
+  end
+  say("call mic off")
+end
+
+function mic_status()
+  return {on: $state.mic_pid != nil and process_alive($state.mic_pid), wanted: $state.mic_want,
+    flags: $state.mic_flags, log: "adb logcat -s phoned"}
+end
+
+-- ---- actions that live on the desk side ----
+
+$DESK_ACTIONS = [
+  {id: "call.mic.on", label: "Use the desk mic on phone calls (hooks in as each call connects)", class: "intent",
+    schema: {type: "object", additionalProperties: false,
+      properties: {redirect: {type: "boolean"}, beep: {type: "boolean"}}}},
+  {id: "call.mic.off", label: "Stop using the desk mic on phone calls", class: "intent", schema: nil},
+  {id: "call.mic.status", label: "Whether the desk mic is hooked to phone calls", class: "query", schema: nil},
+  {id: "events.recent", label: "The phone's recent calls, SMS and notifications as published on the Bus", class: "query",
+    schema: {type: "object", additionalProperties: false, properties: {limit: {type: "integer"}}}}
+]
+
+function desk_rows()
+  $out = []
+  for $a in $DESK_ACTIONS
+    push($out, {id: $a.id, label: $a.label, menu: nil, shortcut: nil, enabled: true, reason: nil,
+      checked: nil, class: $a.class, schema: $a.schema})
+  end
+  return $out
+end
+
+-- {ok, result} or {ok: false, error_code, message}; nil if not a desk action.
+function desk_execute($id, $p)
+  global $state
+  if $id == "call.mic.on" then
+    $flags = []
+    if $p.redirect == true then
+      push($flags, "redirect")
+    end
+    if $p.beep == true then
+      push($flags, "beep")
+    end
+    $state.mic_want = true
+    if not deep_eq($flags, $state.mic_flags) then
+      mic_stop()
+      $state.mic_flags = $flags
+    end
+    mic_start()
+    return {ok: true, result: mic_status()}
+  end
+  if $id == "call.mic.off" then
+    $state.mic_want = false
+    mic_stop()
+    return {ok: true, result: mic_status()}
+  end
+  if $id == "call.mic.status" then
+    return {ok: true, result: mic_status()}
+  end
+  if $id == "events.recent" then
+    $n = $p.limit ?? 20
+    $out = []
+    for $e in $state.recent
+      if len($out) < $n then
+        push($out, $e)
+      end
+    end
+    return {ok: true, result: $out}
+  end
+  return nil
+end
+
+function class_of($id)
+  global $state
+  for $a in $DESK_ACTIONS
+    if $a.id == $id then
+      return $a.class
+    end
+  end
+  if len($state.classes) == 0 then
+    $l = agent("/actions", {}, false)
+    if $l.ok then
+      for $a in $l.value.actions
+        $state.classes[$a.id] = $a.class
+      end
+    end
+  end
+  return $state.classes[$id] ?? "intent"
+end
+
+function announce($id, $params, $result)
+  global $state
+  if class_of($id) == "query" then
+    return
+  end
+  $state.seq = $state.seq + 1
+  publish($me .. ".action.executed", json_encode({v: 2, run: $state.run, seq: $state.seq,
+    at_ms: round(time() * 1000), id: $id, origin: "bus", params: $params,
+    result: $result, dropped: 0}))
+end
+
+-- ---- the Bus surface ----
+
+on phone.actions desc "What the phone can do: the action list (Bus application contract §3)"
+  $rows = desk_rows()
+  $r = agent("/actions", {}, false)
+  if $r.ok then
+    for $a in $r.value.actions
+      $state.classes[$a.id] = $a.class
+      push($rows, $a)
+    end
+  end
+  reply({actions: $rows})
 end
 
 on phone.execute desc "Run one phone action: {id, params} (Bus application contract §4)"
@@ -107,54 +322,67 @@ on phone.execute desc "Run one phone action: {id, params} (Bus application contr
     reply(10, {error_code: "ARGUMENT", message: "phone.execute needs {id, params?}"})
     return
   end
-  $req = {id: $a.id, params: $a.params ?? {}}
-  $r = agent("/execute", $req)
+  $params = $a.params ?? {}
+  $d = desk_execute($a.id, $params)
+  if $d != nil then
+    if not $d.ok then
+      reply(10, {error_code: $d.error_code, message: $d.message})
+      return
+    end
+    announce($a.id, $params, $d.result)
+    reply($d.result)
+    return
+  end
+  $r = agent("/execute", {id: $a.id, params: $params}, false)
   if not $r.ok then
     reply(20, {error_code: $r.error_code, message: $r.message})
     return
   end
   $v = $r.value
   if not $v.ok then
-    $rc = 10
+    $code = 10
     if $v.error_code == "UNKNOWN_ACTION" then
-      $rc = 11
+      $code = 11
     end
-    reply($rc, {error_code: $v.error_code, message: $v.message})
+    reply($code, {error_code: $v.error_code, message: $v.message})
     return
   end
-  if len($state.classes) == 0 then
-    $l = agent("/actions", {})
-    if $l.ok then
-      remember_classes($l.value.actions)
-    end
-  end
-  $cls = $state.classes[$a.id] ?? "intent"
-  if $cls != "query" then
-    $state.seq = $state.seq + 1
-    publish($me .. ".action.executed", json_encode({v: 2, run: $state.run, seq: $state.seq,
-      at_ms: round(time() * 1000), id: $a.id, origin: "bus", params: $req.params,
-      result: $v.result, dropped: 0}))
-  end
+  announce($a.id, $params, $v.result)
   reply($v.result)
 end
 
-on phone.status desc "Is the phone agent up, and which phone is it"
-  $r = agent("/execute", {id: "device.info", params: {}})
+on phone.status desc "Is the phone agent up, which phone is it, and is the call mic on"
+  $r = agent("/execute", {id: "device.info", params: {}}, false)
   if not $r.ok then
-    reply({agent: false, message: $r.message})
+    reply({agent: false, message: $r.message, call_mic: mic_status()})
     return
   end
-  reply({agent: $r.value.ok, port: $PORT, device: $r.value.result})
+  reply({agent: $r.value.ok, port: $PORT, device: $r.value.result, call_mic: mic_status(),
+    events: {run: $state.ev_run, seq: $state.ev_seq, recent: len($state.recent)}})
 end
 
 on app.describe desc "The phone service and its actions"
-  $r = agent("/actions", {})
-  $rows = []
+  $rows = desk_rows()
+  $r = agent("/actions", {}, false)
   if $r.ok then
-    $rows = $r.value.actions
+    for $a in $r.value.actions
+      push($rows, $a)
+    end
   end
-  reply({service: $me, summary: "An Android phone over adb: calls, SMS, contacts, notifications, clipboard, apps, location, input, and any Binder system service",
-    contract: "1.0.0", actions: $rows})
+  reply({service: $me, summary: "An Android phone over adb: calls, call mic, SMS, contacts, notifications, clipboard, apps, location, input, and any Binder system service",
+    contract: "1.0.0", topics: [$me .. ".call.changed", $me .. ".sms.received", $me .. ".notification.posted",
+      $me .. ".events.dropped", $me .. ".action.executed"], actions: $rows})
+end
+
+on timer.tick
+  if $event.args.tag == "phoned-poll" then
+    poll_events()
+    -- Keep the call mic up while it is wanted, retrying at most every 30 s.
+    if $state.mic_want and ($state.mic_pid == nil or not process_alive($state.mic_pid)) and time() >= $state.mic_retry then
+      $state.mic_retry = time() + 30
+      mic_start()
+    end
+  end
 end
 
 on proc.exited
@@ -162,6 +390,13 @@ on proc.exited
     say("agent exited (code " .. ($event.args.exit_code ?? "?") .. "); it restarts on the next request")
     $state.agent_pid = nil
   end
+  if $event.args.tag == "phoned-callmic" then
+    say("call mic exited (code " .. ($event.args.exit_code ?? "?") .. ")")
+    if $state.mic_pid == $event.args.pid then
+      $state.mic_pid = nil
+    end
+  end
 end
 
+$poll_timer = interval($POLL_S, "phoned-poll")
 say("serving as " .. $me .. " on " .. $URL)

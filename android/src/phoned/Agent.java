@@ -5,6 +5,7 @@
 // `adb forward tcp:PORT localabstract:phoned`):
 //   POST /actions            -> {actions: [row, ...]}
 //   POST /execute {id, params} -> {ok: true, result} | {ok: false, error_code, message}
+//   POST /events {since, run}  -> {run, seq, events: [...], dropped: {source: n}} (Events.java)
 // The desk adapter (desk/phone.mix) turns these into phone.actions and
 // phone.execute on the Bus. For testing without the server:
 //   adb shell CLASSPATH=... app_process / phoned.Main exec ID '{"k":"v"}'
@@ -305,8 +306,14 @@ public final class Agent {
 
     // ---- the server: one tiny HTTP/1.0 exchange per connection ----
 
+    Events events;
+
     void serve() throws Exception {
         LocalServerSocket server = new LocalServerSocket(SOCKET);
+        events = new Events();
+        Thread et = new Thread(events, "phoned-events");
+        et.setDaemon(true);
+        et.start();
         Main.log("serving " + actions.size() + " actions on localabstract:" + SOCKET);
         while (true) {
             LocalSocket s = server.accept();
@@ -340,6 +347,9 @@ public final class Agent {
             JSONObject reply;
             if (path.equals("/actions")) {
                 reply = actionsReply();
+            } else if (path.equals("/events")) {
+                reply = events == null ? new JSONObject().put("run", "").put("seq", 0).put("events", new JSONArray())
+                        : events.since(req.optLong("since", 0), req.optString("run", ""));
             } else if (path.equals("/execute")) {
                 reply = execute(req.optString("id"), req.optJSONObject("params"));
             } else {
