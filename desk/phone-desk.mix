@@ -117,6 +117,15 @@ if $ca.exit_code != 0 then
   end
 end
 
+# The phone Bus service (desk/phone.mix), if it isn't registered yet. It
+# starts the agent on the phone itself on the first request.
+if not port_exists("phone") then
+  send apps "apps.launch" id="phoned-bus"
+  if $rc != 0 then
+    tell("Phone desk", "the phone Bus service did not start: " .. json_encode($reply))
+  end
+end
+
 $term = find_win("mixviu.term", $ws)
 if $term == nil then
   send apps "apps.launch" id="mixviu.term"

@@ -1,0 +1,167 @@
+-- version: 0.1.0
+-- phone.mix: the `phone` Bus service. An adapter (Bus application contract
+-- §8) for the phoned agent running on an Android phone over adb.
+--   mix --serve desk/phone.mix          # registers Bus service "phone"
+--
+--   send phone "phone.actions"                         # what the phone can do
+--   send phone "phone.execute" id="device.info"
+--   send phone "phone.execute" body=$req               # $req = {id, params}
+--   send phone "phone.status"
+--
+-- On the first request (and after the agent dies or the phone is replugged)
+-- it pushes build/phoned.jar to the phone as phoned-agent.jar, starts
+-- `phoned.Main serve` there through adb, and forwards PHONED_PORT (default
+-- 27183) on 127.0.0.1 to the agent's Android socket "phoned". Each request
+-- is one small HTTP exchange with the agent, so nothing is held open here.
+-- After an intent, input or system action it publishes
+-- phone.action.executed (contract §5).
+$repo = dirname(dirname(script_path()))
+$JAR = $repo .. "/build/phoned.jar"
+$PHONE_JAR = "/data/local/tmp/phoned-agent.jar"
+$PORT = to_number(env("PHONED_PORT", "27183"))
+$URL = "http://127.0.0.1:" .. $PORT
+$me = serve_name() ?? "phone"
+
+$state = {run: uuid(), seq: 0, agent_pid: nil, classes: {}}
+
+function say($s)
+  eprint("phone: " .. $s)
+end
+
+-- One HTTP exchange with the agent; nil when it isn't answering.
+function agent_call($path, $body, $timeout)
+  $r = http_post($URL .. $path, json_encode($body), {"content-type": "application/json"}, {timeout: $timeout})
+  if $r.status != 200 then
+    return nil
+  end
+  return json_parse($r.body)
+end
+
+function start_agent()
+  $dev = run_argv(["adb", "get-state"], {timeout: 10})
+  if trim($dev.stdout) != "device" then
+    return "no phone on adb (adb devices): " .. trim($dev.stderr .. $dev.stdout)
+  end
+  if exists($JAR) then
+    $p = run_argv(["adb", "push", $JAR, $PHONE_JAR], {timeout: 30})
+    if $p.exit_code != 0 then
+      return "adb push failed: " .. trim($p.stderr)
+    end
+  end
+  -- An agent left over from an earlier run holds the socket name.
+  $k = run_argv(["adb", "shell", "pkill -f 'phoned.Main serve'"], {timeout: 10})
+  $f = run_argv(["adb", "forward", "tcp:" .. $PORT, "localabstract:phoned"], {timeout: 10})
+  if $f.exit_code != 0 then
+    return "adb forward failed: " .. trim($f.stderr)
+  end
+  $state.agent_pid = spawn(["adb", "shell", "CLASSPATH=" .. $PHONE_JAR, "app_process", "/", "phoned.Main", "serve"],
+    {exit_event: true, tag: "phoned-agent"})
+  say("started the agent (adb pid " .. $state.agent_pid .. ")")
+  $tries = 0
+  while $tries < 40
+    sleep(0.25)
+    if agent_call("/actions", {}, 2) != nil then
+      return nil
+    end
+    $tries = $tries + 1
+  end
+  return "the agent did not answer within 10 s (adb logcat -s phoned)"
+end
+
+-- The agent's reply to $path, starting the agent first if it isn't up.
+-- Returns {ok, value} or {ok: false, error_code, message}.
+function agent($path, $body)
+  $r = agent_call($path, $body, 30)
+  if $r == nil then
+    $err = start_agent()
+    if $err != nil then
+      return {ok: false, error_code: "UNAVAILABLE", message: $err}
+    end
+    $r = agent_call($path, $body, 30)
+    if $r == nil then
+      return {ok: false, error_code: "UNAVAILABLE", message: "the agent stopped answering"}
+    end
+  end
+  return {ok: true, value: $r}
+end
+
+function remember_classes($rows)
+  for $a in $rows
+    $state.classes[$a.id] = $a.class
+  end
+end
+
+on phone.actions desc "What the phone can do: the action list (Bus application contract §3)"
+  $r = agent("/actions", {})
+  if not $r.ok then
+    reply(20, {error_code: $r.error_code, message: $r.message})
+    return
+  end
+  remember_classes($r.value.actions)
+  reply($r.value)
+end
+
+on phone.execute desc "Run one phone action: {id, params} (Bus application contract §4)"
+  $a = $event.args
+  if $a == nil or $a.id == nil then
+    reply(10, {error_code: "ARGUMENT", message: "phone.execute needs {id, params?}"})
+    return
+  end
+  $req = {id: $a.id, params: $a.params ?? {}}
+  $r = agent("/execute", $req)
+  if not $r.ok then
+    reply(20, {error_code: $r.error_code, message: $r.message})
+    return
+  end
+  $v = $r.value
+  if not $v.ok then
+    $rc = 10
+    if $v.error_code == "UNKNOWN_ACTION" then
+      $rc = 11
+    end
+    reply($rc, {error_code: $v.error_code, message: $v.message})
+    return
+  end
+  if len($state.classes) == 0 then
+    $l = agent("/actions", {})
+    if $l.ok then
+      remember_classes($l.value.actions)
+    end
+  end
+  $cls = $state.classes[$a.id] ?? "intent"
+  if $cls != "query" then
+    $state.seq = $state.seq + 1
+    publish($me .. ".action.executed", json_encode({v: 2, run: $state.run, seq: $state.seq,
+      at_ms: round(time() * 1000), id: $a.id, origin: "bus", params: $req.params,
+      result: $v.result, dropped: 0}))
+  end
+  reply($v.result)
+end
+
+on phone.status desc "Is the phone agent up, and which phone is it"
+  $r = agent("/execute", {id: "device.info", params: {}})
+  if not $r.ok then
+    reply({agent: false, message: $r.message})
+    return
+  end
+  reply({agent: $r.value.ok, port: $PORT, device: $r.value.result})
+end
+
+on app.describe desc "The phone service and its actions"
+  $r = agent("/actions", {})
+  $rows = []
+  if $r.ok then
+    $rows = $r.value.actions
+  end
+  reply({service: $me, summary: "An Android phone over adb: calls, SMS, contacts, notifications, clipboard, apps, location, input, and any Binder system service",
+    contract: "1.0.0", actions: $rows})
+end
+
+on proc.exited
+  if $event.args.tag == "phoned-agent" then
+    say("agent exited (code " .. ($event.args.exit_code ?? "?") .. "); it restarts on the next request")
+    $state.agent_pid = nil
+  end
+end
+
+say("serving as " .. $me .. " on " .. $URL)

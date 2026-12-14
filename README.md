@@ -26,6 +26,62 @@ of the one test that needs a live call. Expect sharp edges.
 | Mirror | Screen, keyboard, mouse and two-way clipboard | scrcpy (`phoned-mirror`) |
 | Call audio in | The caller's voice through the desk's speakers or headphones | scrcpy `--audio-source=voice-call-downlink` (`phoned-callaudio`) |
 | Call mic out | The desk microphone in place of the phone's, on every call | `desk/call-mic.mix watch` plus the phone agent (`phoned-callmic`) |
+| `phone` Bus service | The phone's actions on the Bus, for scripts, keys and agents | `desk/phone.mix` under `mix --serve` (`phoned-bus`) plus the agent |
+
+## The `phone` Bus service
+
+`desk/phone.mix` is an adapter in the sense of the Bus application contract
+(§8). It follows the contract's `actions` and `execute`, so menus, keys,
+scripts and AI agents (through mix-mcp's generic `app_actions` and
+`app_execute`) can all use it with no adapter work of their own. On the first
+request it pushes the agent to the phone, starts it over adb and forwards a
+local port to it. Each request is one small HTTP exchange with the agent.
+
+```
+send phone "phone.actions"
+send phone "phone.execute" id="device.info"
+$req = {id: "sms.list", params: {limit: 5}}
+send phone "phone.execute" body=$req
+send phone "phone.status"
+```
+
+| Action | Class | What it does |
+|---|---|---|
+| `device.info` | query | Model, Android version, battery |
+| `call.state` | query | idle, ringing or offhook, plus the audio mode |
+| `call.dial` / `call.answer` / `call.end` | intent | Place, answer, hang up |
+| `sms.list` / `sms.send` | query / intent | Read the inbox (or `sent`, `all`); send an SMS |
+| `contacts.search` | query | Contacts and their numbers |
+| `calls.list` | query | The call log |
+| `notify.list` | query | The notifications showing on the phone, with their text |
+| `clipboard.get` / `clipboard.set` | query / intent | The phone's clipboard |
+| `apps.list` / `app.launch` / `url.open` | query / intent | Launchable apps; open one; open a URL |
+| `location.get` | query | Last known location |
+| `key.press` / `text.type` | input | Keys and typing |
+| `binder.services` | query | Every Binder system service on the phone |
+| `binder.describe` | query | A service's interface and methods, by reflection |
+| `binder.call` | intent | Call any method that takes simple arguments |
+
+Intent, input and system actions are published on `phone.action.executed`
+(contract §5).
+
+Tested on a Pixel 9 Pro XL (Android 17): every query, `clipboard.set`, and
+`binder.call` (`audio.getMode`, `audio.getStreamVolume`,
+`power.isInteractive`). Not yet tried on a live phone line: `call.dial`,
+`call.answer`, `call.end`, `sms.send`.
+
+Notes from building it:
+
+- System managers take their caller identity from the context they are made
+  on. The agent re-badges Android's system context as `com.android.shell`, or
+  the clipboard refuses with "Package android does not belong to 2000".
+- A `ContentResolver` can't work from `app_process` ("Unable to find app for
+  caller"), so SMS, contacts and the call log go through the `content`
+  command.
+- The shell user lacks `ACCESS_NOTIFICATIONS`, so `notify.list` parses
+  `dumpsys notification --noredact`, which it may run.
+- `LocationManager` still reports the package as `android`, so
+  `location.get` calls `ILocationManager.getLastLocation` directly.
 
 The call mic is the new part. Android 13 added a call-audio interception
 system API (`AudioManager.getCallUplinkInjectionAudioTrack()`, used for
@@ -81,6 +137,7 @@ phoned binds nothing itself.
 ```
 android/src/phoned/   the phone-side agent (Java, run by app_process)
 build.mix             javac + d8 -> build/phoned.jar
+desk/phone.mix        the `phone` Bus service (mix --serve)
 desk/call-mic.mix     desk mic -> phone call uplink
 desk/phone-desk.mix   the phone desk window layout
 desk/install.mix      install the launchers
@@ -89,13 +146,12 @@ desk/applications/    launcher templates (@REPO@ = this checkout)
 
 ## Where it's going
 
-Grow the agent into a `phone` Bus service: a Mix `--serve` citizen on the
-desk that drives the agent over `adb shell -T` with JSON on stdio. For
-example: `phone.call.state`, `phone.call.mic`, `phone.clipboard.set`,
-`phone.notify.list`, `phone.app.launch`. Binder interfaces don't describe
-themselves, but the agent runs inside Android's Java runtime, so it can
-reflect on any system service's interface and offer those methods as
-generated `.actions`.
+- Events: publish incoming calls, SMS and notifications on the Bus as they
+  happen, rather than only answering queries.
+- Fold the call mic into the service as `call.mic` actions.
+- Complex Binder argument types (Bundles, Intents, Parcelables) for
+  `binder.call`, and per-service `.actions` generated from `binder.describe`.
+- Wireless adb, so the phone stays on the Bus away from the cable.
 
 Limits: the `shell` user's permissions are the ceiling, the phone is on the
 Bus only while adb is connected, and hidden Android interfaces change between

@@ -10,6 +10,8 @@
 //   parec ... | adb shell -T ... phoned.Main watch [--redirect] [--beep]
 //     watch stays running and hooks stdin into each call as it connects;
 //     --beep plays a short 880 Hz beep to the caller when it hooks in.
+//   adb shell ... phoned.Main serve          the Bus agent (Agent.java)
+//   adb shell ... phoned.Main exec ID [JSON] run one action and print the result
 //
 // It uses Android's call-audio interception system API (Android 13+):
 // AudioManager.isPstnCallAudioInterceptable() and
@@ -60,7 +62,32 @@ public final class Main {
         sys.setAccessible(true);
         sys.setBoolean(thread, true);
         Method gsc = at.getDeclaredMethod("getSystemContext");
-        return (Context) gsc.invoke(thread);
+        Context base = (Context) gsc.invoke(thread);
+        badge(base);
+        return base;
+    }
+
+    // System managers (clipboard, location, SMS...) take their caller identity
+    // from the context they are created on. The system context says package
+    // "android", which uid 2000 doesn't own, so re-badge it as the shell
+    // package before any manager is made.
+    static void badge(Context base) {
+        AttributionSource as = new AttributionSource.Builder(2000).setPackageName(PKG).build();
+        for (String f : new String[]{"mBasePackageName", "mOpPackageName"}) {
+            try {
+                Field fl = base.getClass().getDeclaredField(f);
+                fl.setAccessible(true);
+                fl.set(base, PKG);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            Field fl = base.getClass().getDeclaredField("mAttributionSource");
+            fl.setAccessible(true);
+            fl.set(base, as);
+        } catch (Throwable e) {
+            log("could not re-badge the system context: " + e);
+        }
     }
 
     static final class ShellContext extends ContextWrapper {
@@ -318,6 +345,18 @@ public final class Main {
 
     public static void main(String[] args) {
         String cmd = args.length > 0 ? args[0] : "probe";
+        if (cmd.equals("serve") || cmd.equals("exec")) {
+            try {
+                Agent agent = new Agent(audioManager());
+                if (cmd.equals("serve")) agent.serve();
+                else agent.execCli(args.length > 1 ? args[1] : "actions", args.length > 2 ? args[2] : null);
+                System.exit(0);
+            } catch (Throwable e) {
+                log("FAILED: " + e);
+                e.printStackTrace();
+                System.exit(1);
+            }
+        }
         boolean redirect = false;
         boolean withBeep = false;
         int secs = 10;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Bus Service
+Comment=The `phone` Bus service: the phone's actions on the MixViu Bus
+Exec=/opt/mix/bin/mix --serve @REPO@/desk/phone.mix
+Icon=scrcpy
+NoDisplay=true
+Terminal=false
