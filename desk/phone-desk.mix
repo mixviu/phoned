@@ -1,0 +1,138 @@
+-- version: 0.1.0
+-- phone-desk.mix: the "phone desk" layout on the current MixViu workspace.
+-- Terminal on the left, the phone's scrcpy mirror as a full-height strip on
+-- the right. Starts whichever of the two is missing on this workspace (the
+-- mirror is pulled over from another workspace if it is already running),
+-- starts the call-audio stream if it isn't running, then places both
+-- windows. Run it again to snap them back.
+--   mix desk/phone-desk.mix
+-- Installed as the phoned-desk launcher (desk/install.mix); bind a key to it
+-- with an inputd row: action apps.launch, args {id: "phoned-desk"}.
+-- The mirror starts through phoned-mirror.desktop and the call audio through
+-- phoned-callaudio.desktop.
+--
+-- Geometry is in logical pixels, laid out for a 1536x864 logical output
+-- (3840x2160 at scale 2.5) between the top and bottom bars. Override with
+-- PHONED_TERM_GEO / PHONED_PHONE_GEO as JSON {x, y, width, height}.
+$TERM_GEO = {x: 2, y: 40, width: 1179, height: 770}
+$PHONE_GEO = {x: 1183, y: 42, width: 345, height: 768}
+if env("PHONED_TERM_GEO") != "" then
+  $TERM_GEO = json_parse(env("PHONED_TERM_GEO"))
+end
+if env("PHONED_PHONE_GEO") != "" then
+  $PHONE_GEO = json_parse(env("PHONED_PHONE_GEO"))
+end
+
+-- A desktop notification through notifyd (Bus service "notify") when the
+-- desk has one, else stderr only.
+function tell($title, $body)
+  eprint($title .. ": " .. $body)
+  if port_exists("notify") then
+    $j = json_encode({summary: $title, body: $body, app: "phoned"})
+    send notify "notify.send" body=$j timeout=5
+  end
+end
+
+function fail($body)
+  tell("Phone desk failed", $body)
+  exit(1)
+end
+
+if env("MIX_RUN") == "" then
+  $locks = glob("/opt/mix/run/session/*/desktop/wayland-mix-*.lock")
+  if len($locks) == 0 then
+    fail("no live MixViu desktop session on this host")
+  end
+  export MIX_RUN = re_replace($locks[0], "/desktop/.*$", "")
+end
+
+function current_ws()
+  send comp "comp.workspaces.list"
+  return $reply.current
+end
+
+# The newest window of this app: on workspace $ws if given, else anywhere.
+function find_win($app, $ws)
+  send comp "comp.windows.list"
+  $hit = nil
+  for $w in $reply.windows
+    if $w.app_id == $app and ($ws == nil or $w.workspace == $ws) then
+      if $hit == nil or $w.id > $hit.id then
+        $hit = $w
+      end
+    end
+  end
+  return $hit
+end
+
+function wait_win($app, $ws)
+  $tries = 0
+  while $tries < 60
+    $w = find_win($app, $ws)
+    if $w != nil then
+      return $w
+    end
+    sleep(0.25)
+    $tries = $tries + 1
+  end
+  return nil
+end
+
+function place($w, $geo)
+  if $w.maximized then
+    send comp "comp.window.unmaximize" id=$w.id generation=$w.generation
+    $w = find_win($w.app_id, $w.workspace)
+  end
+  $b = {id: $w.id, generation: $w.generation, x: $geo.x, y: $geo.y, width: $geo.width, height: $geo.height}
+  send comp "comp.window.place" body=$b
+  if $rc != 0 then
+    fail("place " .. $w.app_id .. " refused: " .. json_encode($reply))
+  end
+end
+
+$ws = current_ws()
+
+# Phone first: it is slow to appear (adb push + first frame).
+$phone = find_win("scrcpy", $ws)
+if $phone == nil then
+  $elsewhere = find_win("scrcpy", nil)
+  if $elsewhere != nil then
+    send comp "comp.window.send_to_workspace" id=$elsewhere.id generation=$elsewhere.generation index=$ws
+  else
+    send apps "apps.launch" id="phoned-mirror"
+    if $rc != 0 then
+      fail("could not start scrcpy: " .. json_encode($reply))
+    end
+  end
+end
+
+# Call audio: a second, windowless scrcpy that carries the caller's voice
+# (voice-call-downlink) to the desk audio. Idle until a call is up. One per
+# desk, so only start it if none is running.
+$ca = run_argv(["pgrep", "-f", "^(/usr/bin/)?scrcpy .*audio-source=voice-call-downlink"])
+if $ca.exit_code != 0 then
+  send apps "apps.launch" id="phoned-callaudio"
+  if $rc != 0 then
+    tell("Phone desk", "call audio did not start: " .. json_encode($reply))
+  end
+end
+
+$term = find_win("mixviu.term", $ws)
+if $term == nil then
+  send apps "apps.launch" id="mixviu.term"
+  if $rc != 0 then
+    fail("could not start the terminal: " .. json_encode($reply))
+  end
+  $term = wait_win("mixviu.term", $ws)
+  if $term == nil then
+    fail("terminal window did not appear")
+  end
+end
+place($term, $TERM_GEO)
+
+$phone = wait_win("scrcpy", $ws)
+if $phone == nil then
+  fail("scrcpy window did not appear (is the phone on adb? adb devices)")
+end
+place($phone, $PHONE_GEO)
+send comp "comp.window.focus" id=$term.id generation=$term.generation

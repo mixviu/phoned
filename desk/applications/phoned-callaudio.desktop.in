@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Call Audio
+Comment=Audio-only scrcpy: the caller's side of a phone call to the desk speakers or headphones
+Exec=/usr/bin/scrcpy --no-video --no-window --no-control --audio-source=voice-call-downlink
+Icon=scrcpy
+NoDisplay=true
+Terminal=false

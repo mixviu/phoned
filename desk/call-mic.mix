@@ -1,0 +1,83 @@
+-- version: 0.1.0
+-- call-mic.mix: send a desk microphone into the outgoing side of the phone's
+-- calls, over adb (no root; see android/src/phoned/Main.java).
+--   mix desk/call-mic.mix watch [beep] [redirect]
+--       stay running; hook the mic into every call as it connects and unhook
+--       on hang-up. beep = short 880 Hz beep to the caller on hook-in.
+--   mix desk/call-mic.mix inject [redirect]
+--       the call is already up: hook in now, Ctrl+C to stop.
+--   mix desk/call-mic.mix tone
+--       the call is already up: 10 s of beeping 440 Hz to the caller, no mic.
+--   mix desk/call-mic.mix probe
+--       report what the phone supports.
+-- redirect = MODE_CALL_REDIRECT, which should take the phone's own mic and
+-- earpiece out of the call.
+--
+-- The mic is PHONED_MIC_SOURCE (a PulseAudio/PipeWire source name, see
+-- `pactl list short sources`), else the default source.
+-- Each run pushes build/phoned.jar to the phone first (mix build.mix).
+-- The phone side logs here and to `adb logcat -s phoned`.
+$repo = dirname(dirname(script_path()))
+$jar = $repo .. "/build/phoned.jar"
+$CP = "CLASSPATH=/data/local/tmp/phoned.jar"
+$src = env("PHONED_MIC_SOURCE")
+if $src == "" then
+  $src = "@DEFAULT_SOURCE@"
+end
+-- A MixViu desk serves PulseAudio on its own socket.
+if env("PULSE_SERVER") == "" and exists("/opt/mix/run/audio/pulse-native") then
+  export PULSE_SERVER = "unix:/opt/mix/run/audio/pulse-native"
+end
+
+$words = args()
+$mode = "watch"
+if len($words) > 0 then
+  $mode = $words[0]
+end
+if $mode != "watch" and $mode != "inject" and $mode != "tone" and $mode != "probe" then
+  eprint("usage: call-mic.mix watch [beep] [redirect] | inject [redirect] | tone | probe")
+  exit(2)
+end
+
+if exists($jar) then
+  $p = run_argv(["adb", "push", $jar, "/data/local/tmp/phoned.jar"], {timeout: 30})
+  if $p.exit_code != 0 then
+    eprint("phoned: adb push failed (is the phone on adb? adb devices): " .. trim($p.stderr))
+    exit(1)
+  end
+else
+  eprint("phoned: no " .. $jar .. "; using the copy already on the phone (build with: mix build.mix)")
+end
+
+if $mode == "tone" or $mode == "probe" then
+  $argv = ["adb", "shell", $CP, "app_process", "/", "phoned.Main", $mode]
+  if $mode == "tone" then
+    push($argv, "10")
+  end
+  $r = run_argv($argv, {stdout: "inherit", stderr: "inherit", timeout: 60})
+  exit($r.exit_code)
+end
+
+$cmd = "stdin"
+if $mode == "watch" then
+  $cmd = "watch"
+end
+$phone = ["adb", "shell", "-T", $CP, "app_process", "/", "phoned.Main", $cmd]
+for $w in $words
+  if $w == "redirect" then
+    push($phone, "--redirect")
+  end
+  if $w == "beep" then
+    push($phone, "--beep")
+  end
+end
+
+eprint("phoned: " .. $src .. " -> phone call uplink (" .. join($words, " ") .. "); Ctrl+C to stop")
+-- adb shell -T: no pty, so the PCM passes through untouched and the phone
+-- side's stderr comes back. (A bare `parec ... | adb ...` line in a .mix
+-- file parses as Mix and does nothing; run_pipeline is the native pipe.)
+$r = run_pipeline([
+  {argv: ["parec", "--raw", "--format=s16le", "--rate=48000", "--channels=1", "--latency-msec=20", "-d", $src], stderr: "inherit"},
+  {argv: $phone, stderr: "inherit", stdout: "inherit"}
+], {timeout: 604800, allow_signal: true})
+eprint("phoned: " .. $r.summary)

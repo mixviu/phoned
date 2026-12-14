@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Desk
+Comment=Terminal plus the phone's scrcpy mirror, side by side, with call audio
+Exec=/opt/mix/bin/mix @REPO@/desk/phone-desk.mix
+Icon=scrcpy
+NoDisplay=true
+Terminal=false

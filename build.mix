@@ -1,0 +1,66 @@
+-- version: 0.1.0
+-- build.mix: compile the phone-side agent to build/phoned.jar (a dex jar
+-- that app_process can run).
+--   mix build.mix
+-- Needs a JDK (javac, 17 or newer) and an Android SDK with build-tools (for
+-- d8) and one platform (for android.jar). The SDK is $ANDROID_HOME, else
+-- $ANDROID_SDK_ROOT, else /opt/android-sdk; the newest build-tools and
+-- platform found are used.
+$repo = dirname(script_path())
+$sdk = env("ANDROID_HOME")
+if $sdk == "" then
+  $sdk = env("ANDROID_SDK_ROOT")
+end
+if $sdk == "" then
+  $sdk = "/opt/android-sdk"
+end
+
+function newest($pattern, $what)
+  $hits = sort(glob($pattern))
+  if len($hits) == 0 then
+    eprint("build: no " .. $what .. " (" .. $pattern .. "); install it or set ANDROID_HOME")
+    exit(1)
+  end
+  return $hits[len($hits) - 1]
+end
+
+$d8 = newest($sdk .. "/build-tools/*/d8", "build-tools d8")
+$android = newest($sdk .. "/platforms/android-*/android.jar", "platform android.jar")
+if which("javac") == nil then
+  eprint("build: javac not found; install a JDK (17 or newer)")
+  exit(1)
+end
+print("d8:      " .. $d8)
+print("android: " .. $android)
+
+$out = $repo .. "/build"
+run_argv(["rm", "-rf", $out])
+run_argv_must(["mkdir", "-p", $out .. "/classes", $out .. "/dex"])
+
+$sources = glob($repo .. "/android/src/phoned/*.java")
+$argv = ["javac", "--release", "17", "-cp", $android, "-d", $out .. "/classes"]
+for $s in $sources
+  push($argv, $s)
+end
+$r = run_argv($argv, {timeout: 300})
+print($r.stdout)
+eprint($r.stderr)
+if $r.exit_code != 0 then
+  exit(1)
+end
+
+-- min-api 33: the call-audio interception API arrived in Android 13.
+$argv = [$d8, "--release", "--min-api", "33", "--lib", $android, "--output", $out .. "/dex"]
+for $c in glob($out .. "/classes/phoned/*.class")
+  push($argv, $c)
+end
+$r = run_argv($argv, {timeout: 300})
+print($r.stdout)
+eprint($r.stderr)
+if $r.exit_code != 0 then
+  exit(1)
+end
+
+run_argv_must(["zip", "-j", "-q", $out .. "/phoned.jar", $out .. "/dex/classes.dex"])
+print("built " .. $out .. "/phoned.jar")
+print("install: adb push " .. $out .. "/phoned.jar /data/local/tmp/")

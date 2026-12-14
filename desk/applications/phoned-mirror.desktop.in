@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Mirror
+Comment=scrcpy mirror of the phone over adb, phone screen kept dark
+Exec=/usr/bin/scrcpy --stay-awake --turn-screen-off
+Icon=scrcpy
+NoDisplay=true
+Terminal=false
+StartupWMClass=scrcpy

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Call Mic
+Comment=Lab: hook the desk microphone into the phone's calls as they connect
+Exec=/opt/mix/bin/mix @REPO@/desk/call-mic.mix watch
+Icon=scrcpy
+NoDisplay=true
+Terminal=false
