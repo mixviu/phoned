@@ -64,7 +64,25 @@ public final class Main {
         Method gsc = at.getDeclaredMethod("getSystemContext");
         Context base = (Context) gsc.invoke(thread);
         badge(base);
+        telephonyInit();
         return base;
+    }
+
+    // An app process gets its telephony service registry from
+    // ActivityThread's startup; a bare app_process never does, so SmsManager
+    // and friends hit a null TelephonyServiceManager. Do what startup does.
+    static void telephonyInit() {
+        try {
+            Class<?> tsm = Class.forName("android.os.TelephonyServiceManager");
+            Constructor<?> k = tsm.getDeclaredConstructor();
+            k.setAccessible(true);
+            Class<?> tfi = Class.forName("android.telephony.TelephonyFrameworkInitializer");
+            Method set = tfi.getDeclaredMethod("setTelephonyServiceManager", tsm);
+            set.setAccessible(true);
+            set.invoke(null, k.newInstance());
+        } catch (Throwable t) {
+            log("telephony init: " + t);
+        }
     }
 
     // System managers (clipboard, location, SMS...) take their caller identity
