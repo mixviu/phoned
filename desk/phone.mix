@@ -254,7 +254,7 @@ function toast_for($type, $d)
   end
   if $type == "sms.received" then
     $c = caller($d, "from")
-    $title = "SMS from " .. $c.who
+    $title = (if $d.via == "notification" then "Message from " else "SMS from " end) .. $c.who
     toast({summary: slice($title, 0, 120), body: slice($d.text ?? "", 0, 500), thread: "phone-sms",
       actions: [{id: "reply", label: "Reply"}, {id: "copy", label: "Copy"}]},
       {kind: "sms", number: $d.from ?? "", text: $d.text ?? ""})
@@ -290,6 +290,10 @@ function toast_answered($rec)
   if ($about.kind == "missed" and $act == "sms") or ($about.kind == "sms" and $act == "reply") then
     -- Opens the thread in Messages on the phone, i.e. in the mirror.
     $run = {id: "url.open", params: {url: "sms:" .. $about.number}}
+    if $about.number == "" then
+      -- An RCS chat seen only as a notification, with no number to go on.
+      $run = {id: "app.launch", params: {package: "com.google.android.apps.messaging"}}
+    end
   end
   if $about.kind == "sms" and $act == "copy" then
     send clipd "clipboard.set" body=json_encode({mime: "text/plain", data: $about.text}) timeout=5

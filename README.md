@@ -82,7 +82,7 @@ What happens on the phone is published on the Bus:
 | Topic | Body |
 |---|---|
 | `phone.call.changed` | `{state, previous, number?, name?}`: idle, ringing, offhook; the number and contact name when ringing |
-| `phone.sms.received` | `{id, from, name?, date, text}` |
+| `phone.sms.received` | `{id, from, name?, date, text}`; or `{from, name?, text, via: "notification", key}` for RCS (see below) |
 | `phone.notification.posted` | `{package, app, key, title, text}` |
 | `phone.events.dropped` | `{counts}`: what the flood guard held back, at most once a minute |
 
@@ -95,6 +95,12 @@ the agent (`Events.java`):
   the system UI, Google Play services, and the SMS and phone apps, whose news
   already arrives as `sms.received` and `call.changed`. Set
   `PHONED_NOTIFY_IGNORE` (comma-separated packages) to change the list.
+- RCS chats never reach Android's shared SMS store, so Messages
+  notifications are the fallback: a new one (not ongoing, not a group
+  summary) becomes `sms.received` with `via: "notification"`, unless the same
+  text came through the store as a plain SMS in the last 5 minutes, in which
+  case it was already reported. `from` is the title if it is a number, or the
+  contact's only number, else empty (Reply then opens Messages).
 - At most 4 events a minute per source (an app, or an SMS sender) and 30
   overall. Calls are never limited. Excess is counted, not queued.
 - A bounded queue of 200, so a desk that stops collecting can't grow it.

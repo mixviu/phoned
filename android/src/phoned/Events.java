@@ -6,7 +6,8 @@
 // - notifications: no ongoing ones, none without a title or text, no
 //   re-posts with unchanged content, none from packages on the ignore list
 //   (by default the system UI and the SMS and phone apps, whose news arrives
-//   as sms.received and call.changed);
+//   as sms.received and call.changed; Messages notifications are only used
+//   as the RCS fallback, see messagesNote);
 // - a rate limit per source (calls are never limited), and a global cap;
 //   whatever is dropped is counted and reported with the next delivery;
 // - a bounded queue: the oldest events go first if the desk stops collecting.
@@ -173,6 +174,7 @@ final class Events implements Runnable {
                     .put("date", r.opt("date")).put("text", r.opt("body"));
             String who = contactName(from);
             if (who != null) d.put("name", who);
+            rememberStoreText(r.optString("body", ""));
             add("sms.received", "sms:" + from, d, true);
         }
     }
@@ -200,6 +202,11 @@ final class Events implements Runnable {
             now.put(key, sig);
             if (!notesPrimed) continue;
             String pkg = n.optString("package");
+            if (pkg.equals(MESSAGES)) {
+                if (!n.optBoolean("ongoing") && !n.optBoolean("summary") && !n.isNull("text")
+                        && !sig.equals(seenNotes.get(key))) messagesNote(n);
+                continue;
+            }
             if (ignore.contains(pkg) || n.optBoolean("ongoing")) continue;
             if (n.isNull("title") && n.isNull("text")) continue;
             if (sig.equals(seenNotes.get(key))) continue;
@@ -210,5 +217,68 @@ final class Events implements Runnable {
         seenNotes.clear();
         seenNotes.putAll(now);
         notesPrimed = true;
+    }
+
+    // ---- RCS: the Messages notification fallback ----
+    // RCS chats (and some SMS, such as a text to yourself) never reach the
+    // shared SMS store, so pollSms can't see them. Messages still notifies, so
+    // a new Messages notification becomes sms.received {via: "notification"}
+    // unless the same text just came through the store as a plain SMS.
+
+    static final String MESSAGES = "com.google.android.apps.messaging";
+    final ArrayDeque<String[]> storeTexts = new ArrayDeque<>();  // {millis, text}
+
+    void rememberStoreText(String text) {
+        long now = System.currentTimeMillis();
+        storeTexts.addLast(new String[]{Long.toString(now), norm(text)});
+        while (storeTexts.size() > 50) storeTexts.pollFirst();
+    }
+
+    boolean cameThroughStore(String text) {
+        long now = System.currentTimeMillis();
+        String t = norm(text);
+        for (String[] s : storeTexts) {
+            if (now - Long.parseLong(s[0]) > 300_000 || s[1].isEmpty()) continue;
+            // Messages may show the latest line or several; match either way.
+            if (t.equals(s[1]) || t.contains(s[1]) || s[1].contains(t)) return true;
+        }
+        return false;
+    }
+
+    static String norm(String s) {
+        return s == null ? "" : s.trim().replaceAll("\\s+", " ");
+    }
+
+    void messagesNote(JSONObject n) throws Exception {
+        // Let the store catch up first, so a plain SMS is reported once, from there.
+        try {
+            pollSms();
+        } catch (Throwable ignored) {
+        }
+        String text = n.optString("text");
+        if (cameThroughStore(text)) return;
+        String title = n.isNull("title") ? "" : n.optString("title");
+        JSONObject d = new JSONObject().put("from", numberFor(title)).put("text", text)
+                .put("via", "notification").put("key", n.optString("key"));
+        if (!title.isEmpty()) d.put("name", title);
+        add("sms.received", "sms:" + title, d, true);
+    }
+
+    /** The number behind a Messages conversation title: the title itself, or a contact's only number. */
+    String numberFor(String title) {
+        if (title.matches("^\\+?[\\d\\s()-]{6,}$")) return title.replaceAll("[\\s()-]", "");
+        if (title.isEmpty()) return "";
+        try {
+            JSONArray r = Content.shellQuery("content://com.android.contacts/data/phones",
+                    new String[]{"display_name", "data1"}, "display_name='" + title.replace("'", "''") + "'", null, 5);
+            Set<String> nums = new HashSet<>();
+            for (int i = 0; i < r.length(); i++) {
+                String num = r.getJSONObject(i).optString("data1", "").replaceAll("[\\s()-]", "");
+                if (!num.isEmpty()) nums.add(num);
+            }
+            if (nums.size() == 1) return nums.iterator().next();
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 }

@@ -51,6 +51,7 @@ final class Notify {
                 cur.put("key", pick(t, " key=", ": Notification("));
                 String flags = pick(t, " flags=", " ");
                 cur.put("ongoing", flags != null && flags.contains("ONGOING_EVENT"));
+                cur.put("summary", flags != null && flags.contains("GROUP_SUMMARY"));
                 String cat = pick(t, " category=", " ");
                 cur.put("category", cat == null ? JSONObject.NULL : cat);
                 cur.put("title", JSONObject.NULL).put("text", JSONObject.NULL);
