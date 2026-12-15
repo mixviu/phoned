@@ -87,7 +87,7 @@ function start_agent()
     return "adb forward failed: " .. trim($f.stderr)
   end
   $state.agent_pid = spawn(["adb", "shell", "CLASSPATH=" .. $PHONE_JAR, "app_process", "/", "phoned.Main", "serve"],
-    {exit_event: true, tag: "phoned-agent"})
+    {exit_event: true, tag: "phoned-agent", journal: "phoned-agent"})
   say("started the agent (adb pid " .. $state.agent_pid .. ")")
   $tries = 0
   while $tries < 40
@@ -323,7 +323,9 @@ function mic_start()
   for $f in $state.mic_flags
     push($argv, $f)
   end
-  $state.mic_pid = spawn($argv, {exit_event: true, tag: "phoned-callmic"})
+  -- journal: the watcher's per-call level and glitch lines outlive the
+  -- phone's small logcat buffer (journalctl --user -t phoned-callmic).
+  $state.mic_pid = spawn($argv, {exit_event: true, tag: "phoned-callmic", journal: "phoned-callmic"})
   say("call mic on (pid " .. $state.mic_pid .. ", " .. join($argv, " ") .. ")")
 end
 
@@ -351,7 +353,7 @@ end
 
 function mic_status()
   return {on: $state.mic_pid != nil and process_alive($state.mic_pid), wanted: $state.mic_want,
-    flags: $state.mic_flags, log: "adb logcat -s phoned"}
+    flags: $state.mic_flags, log: "journalctl --user -t phoned-callmic"}
 end
 
 -- ---- actions that live on the desk side ----
