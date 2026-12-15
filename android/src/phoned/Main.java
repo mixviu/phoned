@@ -318,7 +318,10 @@ public final class Main {
             long now = System.currentTimeMillis();
             if (now - lastCheck >= 250) {
                 lastCheck = now;
-                boolean call = inCall(am);
+                // Once we have switched to CALL_REDIRECT ourselves, the mode
+                // says "call" for as long as we hold it, so only the
+                // telephony call state can say the call has ended.
+                boolean call = (t != null && redirect && callState() >= 0) ? callState() == 2 : inCall(am);
                 if (call && t == null && now - lastFail >= 2000) {
                     log("call up: mode=" + modeName(am.getMode()) + " callState=" + callState());
                     try {
@@ -338,6 +341,10 @@ public final class Main {
                     t.stop();
                     t.release();
                     t = null;
+                    if (redirect) {
+                        am.setMode(AudioManager.MODE_NORMAL);
+                        log("setMode back to " + modeName(am.getMode()));
+                    }
                     log("call ended after " + (callBytes / (RATE * 2)) + " s of injection");
                 }
             }
