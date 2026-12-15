@@ -288,6 +288,7 @@ public final class Main {
         final java.util.concurrent.ArrayBlockingQueue<byte[]> q =
                 new java.util.concurrent.ArrayBlockingQueue<>(10);
         final boolean[] eof = {false};
+        final CallStats stats = new CallStats();
         Thread reader = new Thread(() -> {
             try {
                 InputStream in = System.in;
@@ -300,7 +301,10 @@ public final class Main {
                         if (r < 0) { eof[0] = true; return; }
                         off += r;
                     }
-                    while (!q.offer(b)) q.poll();
+                    while (!q.offer(b)) {
+                        q.poll();
+                        stats.dropped();
+                    }
                 }
             } catch (Exception e) {
                 log("stdin reader: " + e);
@@ -330,6 +334,7 @@ public final class Main {
                         t.play();
                         if (withBeep) beep(t);
                         q.clear();
+                        stats.reset(t);
                         callBytes = 0;
                         log("injecting desk audio into the call");
                     } catch (Throwable e) {
@@ -338,6 +343,7 @@ public final class Main {
                         t = null;
                     }
                 } else if (!call && t != null) {
+                    log("call totals: " + stats.totals(t));
                     t.stop();
                     t.release();
                     t = null;
@@ -349,6 +355,7 @@ public final class Main {
                 }
             }
             byte[] b = q.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (b == null && t != null) stats.starve();
             if (b == null || t == null) continue;
             int off = 0;
             while (off < b.length) {
@@ -361,8 +368,10 @@ public final class Main {
                 }
                 off += w;
             }
+            if (t == null) continue;
+            stats.add(b);
             callBytes += b.length;
-            if (callBytes % (RATE * 2 * 30) < b.length) log("injected " + (callBytes / (RATE * 2)) + " s");
+            if (callBytes % (RATE * 2 * 30) < b.length) log("injected " + (callBytes / (RATE * 2)) + " s; " + stats.window(t));
         }
         if (t != null) { t.stop(); t.release(); }
         log("stdin closed; watch ends");
