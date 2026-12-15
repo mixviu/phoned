@@ -1,7 +1,7 @@
 -- version: 0.1.0
 -- call-mic.mix: send a desk microphone into the outgoing side of the phone's
 -- calls, over adb (no root; see android/src/phoned/Main.java).
---   mix desk/call-mic.mix watch [beep] [redirect]
+--   mix desk/call-mic.mix watch [beep] [redirect] [nogate]
 --       stay running; hook the mic into every call as it connects and unhook
 --       on hang-up. beep = short 880 Hz beep to the caller on hook-in.
 --   mix desk/call-mic.mix inject [redirect]
@@ -69,6 +69,9 @@ for $w in $words
   end
   if $w == "beep" then
     push($phone, "--beep")
+  end
+  if $w == "nogate" then
+    push($phone, "--no-gate")
   end
 end
 

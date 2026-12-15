@@ -10,6 +10,7 @@
 //   parec ... | adb shell -T ... phoned.Main watch [--redirect] [--beep]
 //     watch stays running and hooks stdin into each call as it connects;
 //     --beep plays a short 880 Hz beep to the caller when it hooks in.
+//     --no-gate sends the desk mic ungated (see Gate.java).
 //   adb shell ... phoned.Main serve          the Bus agent (Agent.java)
 //   adb shell ... phoned.Main exec ID [JSON] run one action and print the result
 //
@@ -279,7 +280,7 @@ public final class Main {
         }
     }
 
-    static void watch(AudioManager am, boolean redirect, boolean withBeep) throws Exception {
+    static void watch(AudioManager am, boolean redirect, boolean withBeep, boolean useGate) throws Exception {
         probe(am);
         log("callState=" + callState() + " (-1 = unreadable); watching for calls");
         // Reader thread: always drain stdin (so parec never stalls) into a
@@ -289,6 +290,7 @@ public final class Main {
                 new java.util.concurrent.ArrayBlockingQueue<>(10);
         final boolean[] eof = {false};
         final CallStats stats = new CallStats();
+        Gate gate = null;
         Thread reader = new Thread(() -> {
             try {
                 InputStream in = System.in;
@@ -335,6 +337,7 @@ public final class Main {
                         if (withBeep) beep(t);
                         q.clear();
                         stats.reset(t);
+                        gate = useGate ? new Gate() : null;
                         callBytes = 0;
                         log("injecting desk audio into the call");
                     } catch (Throwable e) {
@@ -343,7 +346,7 @@ public final class Main {
                         t = null;
                     }
                 } else if (!call && t != null) {
-                    log("call totals: " + stats.totals(t));
+                    log("call totals: " + stats.totals(t) + (gate != null ? ", gate opened " + gate.opened + " times" : ", no gate"));
                     t.stop();
                     t.release();
                     t = null;
@@ -370,6 +373,7 @@ public final class Main {
             }
             if (t == null) continue;
             stats.add(b);
+            if (gate != null) gate.apply(b);
             callBytes += b.length;
             if (callBytes % (RATE * 2 * 30) < b.length) log("injected " + (callBytes / (RATE * 2)) + " s; " + stats.window(t));
         }
@@ -393,11 +397,13 @@ public final class Main {
         }
         boolean redirect = false;
         boolean withBeep = false;
+        boolean useGate = true;
         int secs = 10;
         for (int i = 1; i < args.length; i++) {
             if (args[i].isEmpty()) continue;
             if (args[i].equals("--redirect")) redirect = true;
             else if (args[i].equals("--beep")) withBeep = true;
+            else if (args[i].equals("--no-gate")) useGate = false;
             else secs = Integer.parseInt(args[i]);
         }
         try {
@@ -406,7 +412,7 @@ public final class Main {
                 case "probe": probe(am); break;
                 case "tone": tone(am, secs, redirect); break;
                 case "stdin": stdin(am, redirect); break;
-                case "watch": watch(am, redirect, withBeep); break;
+                case "watch": watch(am, redirect, withBeep, useGate); break;
                 default: log("unknown command " + cmd); System.exit(2);
             }
             System.exit(0);

@@ -66,7 +66,7 @@ The service adds actions of its own on the desk side:
 
 | Action | Class | What it does |
 |---|---|---|
-| `call.mic.on` / `call.mic.off` | intent | Hook the desk mic into each call as it connects (`redirect`, `beep` options); on at start unless `PHONED_CALL_MIC=off`. Redirect is the default: Android switches the phone's own earpiece and mic off for the call, so the far end hears only the desk mic, with no echo from the phone hearing you in the room (`PHONED_CALL_MIC_REDIRECT=off` or `{redirect: false}` for plain) |
+| `call.mic.on` / `call.mic.off` | intent | Hook the desk mic into each call as it connects (`redirect`, `beep` options); on at start unless `PHONED_CALL_MIC=off`. Redirect is the default: Android switches the phone's own earpiece and mic off for the call, so the far end hears only the desk mic, with no echo from the phone hearing you in the room (`PHONED_CALL_MIC_REDIRECT=off` or `{redirect: false}` for plain). Redirect also bypasses Android's echo canceller, so a noise gate drops the mic 24 dB below -33 dBFS: it stops headphone leak returning to the caller as an echo. Every 30 s the phone log (`adb logcat -s phoned`) shows the level, clipping, drift drops, starved waits and underruns |
 | `call.mic.status` | query | Whether it's on |
 | `toasts.on` / `toasts.off` | intent | Desk toasts for calls and SMS; on at start unless `PHONED_TOASTS=off` |
 | `toasts.test` | intent | Show the toast for a sample `{type, data}` event; nothing happens on the phone until a button is pressed |
