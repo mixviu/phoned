@@ -26,6 +26,9 @@
 -- Call mic: the service runs desk/call-mic.mix watch, which hooks the desk
 -- mic into each phone call as it connects. On at start unless
 -- PHONED_CALL_MIC=off; call.mic.on / call.mic.off / call.mic.status.
+-- Redirect mode (the phone's own earpiece and mic switched off for the call,
+-- so the far end gets no second, acoustic copy of your voice) is the default;
+-- PHONED_CALL_MIC_REDIRECT=off or call.mic.on {redirect: false} for plain.
 --
 -- Toasts: through the desk's notify service, a ringing call shows Answer /
 -- Decline, a missed call Call back / Text, an SMS Reply / Copy (Reply and
@@ -47,7 +50,7 @@ $RECENT_MAX = 50
 $state = {run: uuid(), seq: 0, agent_pid: nil, classes: {}, start_after: 0,
   ev_run: "", ev_seq: 0, recent: [],
   pub_window: 0, pub_count: 0, dropped: {}, dropped_at: 0,
-  mic_want: env("PHONED_CALL_MIC", "on") != "off", mic_pid: nil, mic_flags: [], mic_retry: 0,
+  mic_want: env("PHONED_CALL_MIC", "on") != "off", mic_pid: nil, mic_flags: (if env("PHONED_CALL_MIC_REDIRECT", "on") == "off" then [] else ["redirect"] end), mic_retry: 0,
   toasts_on: env("PHONED_TOASTS", "on") != "off", toasts: {}, ring: nil}
 
 function say($s)
@@ -382,7 +385,7 @@ function desk_execute($id, $p)
   global $state
   if $id == "call.mic.on" then
     $flags = []
-    if $p.redirect == true then
+    if $p.redirect != false then
       push($flags, "redirect")
     end
     if $p.beep == true then
