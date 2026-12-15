@@ -11,7 +11,7 @@
 -- The agent: on the first request (and after the agent dies or the phone is
 -- replugged) this pushes build/phoned.jar to the phone as phoned-agent.jar,
 -- starts `phoned.Main serve` there through adb, and forwards PHONED_PORT
--- (default 27183) on 127.0.0.1 to the agent's Android socket "phoned". Each
+-- (default 27180, below scrcpy's 27183:27199 range) on 127.0.0.1 to the agent's Android socket "phoned". Each
 -- request is one small HTTP exchange with the agent.
 --
 -- Events: every 2 s it collects what the agent noticed and publishes
@@ -40,7 +40,7 @@
 $repo = dirname(dirname(script_path()))
 $JAR = $repo .. "/build/phoned.jar"
 $PHONE_JAR = "/data/local/tmp/phoned-agent.jar"
-$PORT = to_number(env("PHONED_PORT", "27183"))
+$PORT = to_number(env("PHONED_PORT", "27180"))
 $URL = "http://127.0.0.1:" .. $PORT
 $me = serve_name() ?? "phone"
 $POLL_S = 1
