@@ -262,10 +262,14 @@ public final class Main {
         }
     }
 
+    // The telephony call state when it is readable; the audio mode only as a
+    // fallback, since it lingers in IN_CALL for a moment while a call tears
+    // down (seen: a 0.4 s re-hook right after hang-up).
     static boolean inCall(AudioManager am) {
+        int cs = callState();
+        if (cs >= 0) return cs == 2;
         int m = am.getMode();
-        if (m == 2 || m == 4 || m == 5) return true;
-        return callState() == 2;
+        return m == 2 || m == 4 || m == 5;
     }
 
     static void beep(AudioTrack t) {
