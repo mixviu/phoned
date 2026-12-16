@@ -1,5 +1,7 @@
--- version: 0.1.1
--- phone-desk.mix: the "phone desk" layout on the current MixViu workspace.
+-- version: 0.1.2
+-- phone-desk.mix: the "phone desk" layout on the terminal's MixViu workspace
+-- (the lowest-numbered one with a terminal, else 1; PHONED_WS overrides),
+-- switching to it first.
 -- Terminal on the left, the phone's scrcpy mirror as a full-height strip on
 -- the right. Starts whichever of the two is missing on this workspace (the
 -- mirror is pulled over from another workspace if it is already running),
@@ -142,7 +144,30 @@ end
 
 ensure_adb()
 
-$ws = current_ws()
+# The phone desk lives with the terminal, not on whichever workspace is in
+# view: the lowest-numbered workspace that has a terminal, else workspace 1
+# (PHONED_WS overrides). Switch there first so new windows map on it.
+function desk_ws()
+  if env("PHONED_WS") != "" then
+    return trunc(to_number(env("PHONED_WS")))
+  end
+  send comp "comp.windows.list"
+  $best = nil
+  for $w in $reply.windows
+    if $w.app_id == "mixviu.term" and ($best == nil or $w.workspace < $best) then
+      $best = $w.workspace
+    end
+  end
+  return $best ?? 1
+end
+
+$ws = desk_ws()
+if $ws != current_ws() then
+  send comp "comp.workspace.switch" index=$ws
+  if $rc != 0 then
+    fail("could not switch to workspace " .. $ws .. ": " .. json_encode($reply))
+  end
+end
 
 # Phone first: it is slow to appear (adb push + first frame).
 $phone = find_win("scrcpy", $ws)
