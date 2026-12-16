@@ -1,4 +1,4 @@
--- version: 0.1.0
+-- version: 0.1.1
 -- phone-desk.mix: the "phone desk" layout on the current MixViu workspace.
 -- Terminal on the left, the phone's scrcpy mirror as a full-height strip on
 -- the right. Starts whichever of the two is missing on this workspace (the
@@ -89,6 +89,58 @@ function place($w, $geo)
     fail("place " .. $w.app_id .. " refused: " .. json_encode($reply))
   end
 end
+
+# What adb reports for the phone: "device", "unauthorized", "offline" or ""
+# for none.
+function adb_state()
+  $r = run_argv(["adb", "devices"])
+  if $r.exit_code != 0 then
+    return ""
+  end
+  for $l in lines($r.stdout)
+    for $s in ["device", "unauthorized", "offline"]
+      if contains($l, "\t" .. $s) then
+        return $s
+      end
+    end
+  end
+  return ""
+end
+
+# Make sure adb sees the phone before anything starts scrcpy. Inside a CT
+# the adb server gets no USB hotplug events, so if the phone re-enumerates
+# (it can drop off and come back as a new device number just as the adb
+# server starts) the server stays blind until it restarts. No device listed
+# means nothing can be using the server, so restarting it is safe.
+function ensure_adb()
+  $st = adb_state()
+  if $st == "" or $st == "offline" then
+    eprint("phoned: adb sees no phone (" .. $st .. "); restarting the adb server")
+    -- kill-server fails harmlessly when no server is running.
+    $k = run_argv(["adb", "kill-server"])
+    $r = run_argv(["adb", "start-server"])
+    if $r.exit_code != 0 then
+      fail("adb start-server failed: " .. trim($r.stderr))
+    end
+    $tries = 0
+    while $tries < 40
+      $st = adb_state()
+      if $st == "device" or $st == "unauthorized" then
+        break
+      end
+      sleep(0.25)
+      $tries = $tries + 1
+    end
+  end
+  if $st == "unauthorized" then
+    fail("the phone has not authorised this computer: accept the USB debugging prompt on the phone")
+  end
+  if $st != "device" then
+    fail("adb cannot see the phone (is it plugged in, with USB debugging on?)")
+  end
+end
+
+ensure_adb()
 
 $ws = current_ws()
 
