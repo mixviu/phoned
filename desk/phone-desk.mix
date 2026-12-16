@@ -114,10 +114,15 @@ end
 # (it can drop off and come back as a new device number just as the adb
 # server starts) the server stays blind until it restarts. No device listed
 # means nothing can be using the server, so restarting it is safe.
+# After a session restart the phone can take well over 10 s to come back,
+# and a server started before it reappears is blind again, so keep
+# restarting the server every 6 s for up to 90 s (2026-12-16: the 10:16 and
+# 11:17 desk4 restarts both gave up while the phone was still re-enumerating).
 function ensure_adb()
   $st = adb_state()
-  if $st == "" or $st == "offline" then
-    eprint("phoned: adb sees no phone (" .. $st .. "); restarting the adb server")
+  $rounds = 0
+  while ($st == "" or $st == "offline") and $rounds < 15
+    eprint("phoned: adb sees no phone (" .. $st .. "); restarting the adb server (try " .. to_string($rounds + 1) .. " of 15)")
     -- kill-server fails harmlessly when no server is running.
     $k = run_argv(["adb", "kill-server"])
     $r = run_argv(["adb", "start-server"])
@@ -125,7 +130,7 @@ function ensure_adb()
       fail("adb start-server failed: " .. trim($r.stderr))
     end
     $tries = 0
-    while $tries < 40
+    while $tries < 24
       $st = adb_state()
       if $st == "device" or $st == "unauthorized" then
         break
@@ -133,6 +138,7 @@ function ensure_adb()
       sleep(0.25)
       $tries = $tries + 1
     end
+    $rounds = $rounds + 1
   end
   if $st == "unauthorized" then
     fail("the phone has not authorised this computer: accept the USB debugging prompt on the phone")
