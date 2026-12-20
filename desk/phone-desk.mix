@@ -182,9 +182,17 @@ if $phone == nil then
   if $elsewhere != nil then
     send comp "comp.window.send_to_workspace" id=$elsewhere.id generation=$elsewhere.generation index=$ws
   else
-    send apps "apps.launch" id="phoned-mirror"
-    if $rc != 0 then
-      fail("could not start scrcpy: " .. json_encode($reply))
+    -- Two scrcpy clients starting together can push the server at the same
+    -- moment and desync the stream ("Unknown codec id"), so the mirror
+    -- starts alone and gets one retry before call audio starts.
+    $attempt = 0
+    while $phone == nil and $attempt < 2
+      send apps "apps.launch" id="phoned-mirror"
+      if $rc != 0 then
+        fail("could not start scrcpy: " .. json_encode($reply))
+      end
+      $phone = wait_win("scrcpy", $ws)
+      $attempt = $attempt + 1
     end
   end
 end
@@ -222,7 +230,7 @@ if $term == nil then
 end
 place($term, $TERM_GEO)
 
-$phone = wait_win("scrcpy", $ws)
+if $phone == nil then $phone = wait_win("scrcpy", $ws) end
 if $phone == nil then
   fail("scrcpy window did not appear (is the phone on adb? adb devices)")
 end
