@@ -160,7 +160,7 @@ function desk_ws()
   send comp "comp.windows.list"
   $best = nil
   for $w in $reply.windows
-    if $w.app_id == "mixviu.term" and ($best == nil or $w.workspace < $best) then
+    if $w.app_id == "mix.term" and ($best == nil or $w.workspace < $best) then
       $best = $w.workspace
     end
   end
@@ -209,13 +209,13 @@ if not port_exists("phone") then
   end
 end
 
-$term = find_win("mixviu.term", $ws)
+$term = find_win("mix.term", $ws)
 if $term == nil then
-  send apps "apps.launch" id="mixviu.term"
+  send apps "apps.launch" id="mix.term"
   if $rc != 0 then
     fail("could not start the terminal: " .. json_encode($reply))
   end
-  $term = wait_win("mixviu.term", $ws)
+  $term = wait_win("mix.term", $ws)
   if $term == nil then
     fail("terminal window did not appear")
   end
