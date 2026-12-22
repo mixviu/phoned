@@ -23,6 +23,7 @@ of the one test that needs a live call. Expect sharp edges.
 | Piece | What it does | How |
 |---|---|---|
 | Phone desk | Terminal and phone mirror side by side on the current workspace; one key | `desk/phone-desk.mix`, launcher `phoned-desk` |
+| Plug watcher | Opens the phone desk when the phone is plugged in, or at login if it already is | `desk/phone-plug.mix`, launcher `phoned-plug` |
 | Mirror | Screen, keyboard, mouse and two-way clipboard | scrcpy (`phoned-mirror`) |
 | Call audio in | The caller's voice through the desk's speakers or headphones | scrcpy `--audio-source=voice-call-downlink` (`phoned-callaudio`) |
 | Call mic out | The desk microphone in place of the phone's, on every call | the `phone` service runs `desk/call-mic.mix watch` (`call.mic.on`/`off`) |
@@ -192,6 +193,9 @@ mix desk/call-mic.mix watch      # hook the mic into every call as it connects
 `PHONED_MIC_SOURCE` (see `pactl list short sources`), else the default
 source. Phone-side log: `adb logcat -s phoned`.
 
+To open the phone desk whenever the phone is plugged in, add
+`phoned-plug.desktop` to the desk's `apps_startup.entries` setting.
+
 Bind a key to the phone desk with an inputd row: action `apps.launch`, args
 `{id: "phoned-desk"}`. MixViu leaves the function keys to the user, so
 phoned binds nothing itself.
@@ -205,6 +209,7 @@ desk/phone.mix        the `phone` Bus service (mix --serve)
 desk/call-mic.mix     desk mic -> phone call uplink
 desk/phone-desk.mix   the phone desk window layout
 desk/install.mix      install the launchers
+desk/phone-plug.mix   open the phone desk when the phone is plugged in
 desk/applications/    launcher templates (@REPO@ = this checkout)
 ```
 

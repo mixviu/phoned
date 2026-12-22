@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Plug Watcher
+Comment=Opens the phone desk when the phone is plugged in
+Exec=/opt/mix/bin/mix @REPO@/desk/phone-plug.mix
+Icon=scrcpy
+NoDisplay=true
+Terminal=false

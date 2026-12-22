@@ -1,0 +1,55 @@
+-- version: 0.1.0
+-- phone-plug-test.mix: drives phone-plug.mix --dry-run over fake USB folders.
+--   mix desk/phone-plug-test.mix
+$root = "/tmp/phone-plug-test-" .. uuid()
+$nodes = $root .. "/nodes"
+$sys = $root .. "/sys"
+$out = $root .. "/out"
+for $d in [$nodes .. "/009", $sys] mkdir($d, {parents: true}) end
+
+function plug($name, $sub)
+  $i = $sys .. "/" .. $name .. ":1.0"
+  mkdir($i, {parents: true})
+  write_file($i .. "/bInterfaceClass", "ff\n")
+  write_file($i .. "/bInterfaceSubClass", $sub .. "\n")
+  write_file($i .. "/bInterfaceProtocol", "01\n")
+  write_file($nodes .. "/009/" .. $name, "")
+end
+function unplug($name)
+  run_argv_must(["rm", "-r", $sys .. "/" .. $name .. ":1.0"])
+  remove($nodes .. "/009/" .. $name)
+end
+$fail = 0
+function expect($label, $want)
+  sleep(3.5)
+  $got = join(filter(map(lines(read_file($out)), fn($l) = trim($l)), fn($l) = $l != ""), ",")
+  print((if $got == $want then "PASS " else "FAIL " end) .. $label .. (if $got == $want then "" else ": got " .. $got .. ", want " .. $want end))
+  return if $got == $want then 0 else 1 end
+end
+
+function start()
+  write_file($out, "")
+  $p = spawn(["/opt/mix/bin/mix", dirname(realpath(script_path())) .. "/phone-plug.mix", "--dry-run"], {env: {PHONED_USB_NODES: $nodes, PHONED_USB_SYS: $sys}, stdout: {file: $out, append: true}})
+  sleep(1)
+  return $p
+end
+
+$p = start()
+$fail = $fail + expect("no phone: waits", "")
+plug("keyboard", "00")
+$fail = $fail + expect("a device without adb is ignored", "")
+plug("phone", "42")
+$fail = $fail + expect("plugging the phone in opens the desk once", "launch")
+unplug("phone")
+plug("phone", "42")
+$fail = $fail + expect("a quick re-enumeration does not open it again", "launch")
+unplug("phone")
+$fail = $fail + expect("unplugging opens nothing", "launch,gone")
+plug("phone", "42")
+$fail = $fail + expect("plugging in again opens it again", "launch,gone,launch")
+if not kill($p) then print("FAIL first watcher had already exited"); $fail = $fail + 1 end
+$p = start()
+$fail = $fail + expect("a phone already plugged in at login opens it", "launch")
+if not kill($p) then print("FAIL second watcher had already exited"); $fail = $fail + 1 end
+run_argv_must(["rm", "-r", $root])
+if $fail > 0 then exit(1) end

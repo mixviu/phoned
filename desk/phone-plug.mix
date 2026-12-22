@@ -1,0 +1,80 @@
+-- version: 0.1.0
+-- phone-plug.mix: open the phone desk when the phone is plugged in.
+--   mix desk/phone-plug.mix [--dry-run]
+-- Started once per login through the phoned-plug launcher: add
+-- "phoned-plug.desktop" to the desk's apps_startup.entries setting. A phone
+-- that is already plugged in opens the desk straight away; otherwise this
+-- waits for the plug. Unplugging ends the mirror, and plugging in again
+-- brings it back. Closing the mirror by hand leaves it closed until then.
+--
+-- "Plugged in" means a USB device with an adb interface (class ff, subclass
+-- 42, protocol 01), so a phone on charge without USB debugging does nothing.
+-- The wait is an inotify watch on the USB device nodes, not a poll: a
+-- container gets no USB hotplug events, but it does see the nodes change
+-- when /dev/bus/usb is bind-mounted from the host.
+-- --dry-run prints "launch" instead of launching. PHONED_USB_NODES and
+-- PHONED_USB_SYS point it at test folders.
+$dry = contains(args(), "--dry-run")
+$NODES = if env("PHONED_USB_NODES") != "" then env("PHONED_USB_NODES") else "/dev/bus/usb" end
+$SYS = if env("PHONED_USB_SYS") != "" then env("PHONED_USB_SYS") else "/sys/bus/usb/devices" end
+$SETTLE = 2
+
+function attr($path)
+  -- The device can vanish between the listing and the read.
+  try
+    return trim(read_file($path))
+  catch $e
+    return ""
+  end
+end
+
+function phone_present()
+  for $f in glob($SYS .. "/*/bInterfaceClass")
+    $d = dirname($f)
+    if attr($f) == "ff" and attr($d .. "/bInterfaceSubClass") == "42" and attr($d .. "/bInterfaceProtocol") == "01" then
+      return true
+    end
+  end
+  return false
+end
+
+function mirror_running()
+  return run_argv(["pgrep", "-f", "^(/usr/bin/)?scrcpy .*--turn-screen-off"]).exit_code == 0
+end
+
+function open_desk()
+  if $dry then
+    print("launch")
+    return nil
+  end
+  if mirror_running() then
+    eprint("phone-plug: phone is back and the mirror is still running")
+    return nil
+  end
+  eprint("phone-plug: phone plugged in, opening the phone desk")
+  send apps "apps.launch" id="phoned-desk"
+  if $rc != 0 then eprint("phone-plug: phoned-desk did not start: " .. json_encode($reply)) end
+end
+
+if not $dry then
+  $run = env("XDG_RUNTIME_DIR")
+  if $run == "" then raise("PHONE_PLUG", "XDG_RUNTIME_DIR is required") end
+  if not flock($run .. "/phoned-plug.lock", {wait: 0}) then
+    eprint("phone-plug: already running")
+    exit(0)
+  end
+end
+
+-- Watch first, look second, so a plug in between is not missed.
+$watch = fs_watch($NODES, {recursive: true, events: ["created", "deleted", "moved"]})
+$was = false
+while true
+  $now = phone_present()
+  if $now and not $was then open_desk() end
+  if $dry and $was and not $now then print("gone") end
+  $was = $now
+  fs_wait($watch)
+  -- A phone re-enumerates as it settles: act once it has been quiet.
+  while not fs_wait($watch, {timeout: $SETTLE}).timed_out
+  end
+end

@@ -1,4 +1,4 @@
--- version: 0.1.2
+-- version: 0.1.3
 -- phone-desk.mix: the "phone desk" layout on the terminal's MixViu workspace
 -- (the lowest-numbered one with a terminal, else 1; PHONED_WS overrides),
 -- switching to it first.
@@ -81,8 +81,13 @@ function wait_win($app, $ws)
 end
 
 function place($w, $geo)
-  if $w.maximized then
-    send comp "comp.window.unmaximize" id=$w.id generation=$w.generation
+  -- comp.window.place refuses a maximised or tiled window: float it first.
+  if $w.placement != "floating" then
+    $b = {id: $w.id, generation: $w.generation, placement: "floating"}
+    send comp "comp.window.place_as" body=$b
+    if $rc != 0 then
+      fail("float " .. $w.app_id .. " refused: " .. json_encode($reply))
+    end
     $w = find_win($w.app_id, $w.workspace)
   end
   $b = {id: $w.id, generation: $w.generation, x: $geo.x, y: $geo.y, width: $geo.width, height: $geo.height}
