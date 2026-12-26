@@ -1,4 +1,4 @@
--- version: 0.1.3
+-- version: 0.2.0
 -- phone-desk.mix: the "phone desk" layout on the terminal's MixViu workspace
 -- (the lowest-numbered one with a terminal, else 1; PHONED_WS overrides),
 -- switching to it first.
@@ -13,15 +13,22 @@
 -- The mirror starts through phoned-mirror.desktop and the call audio through
 -- phoned-callaudio.desktop.
 --
--- Geometry is in logical pixels, laid out for a 1536x864 logical output
--- (3840x2160 at scale 2.5) between the top and bottom bars. Override with
--- PHONED_TERM_GEO / PHONED_PHONE_GEO as JSON {x, y, width, height}.
-$TERM_GEO = {x: 2, y: 40, width: 1179, height: 770}
-$PHONE_GEO = {x: 1183, y: 42, width: 345, height: 768}
-if env("PHONED_TERM_GEO") != "" then
-  $TERM_GEO = json_parse(env("PHONED_TERM_GEO"))
+-- Layout (0.2.0, 26 Dec): viud tiles. The mirror loses viud's title bar and
+-- takes a right slot at the phone's aspect (PHONED_ASPECT, width/height,
+-- default 1344/2992); the terminal fills the left slot. Tiles follow the
+-- output's scale and survive a session restart, so a re-run that finds both
+-- already in their slots changes nothing. The old fixed floating geometry
+-- (laid out for scale 2.5) undid restored tiles on every plug-in.
+-- To float instead, set both PHONED_TERM_GEO and PHONED_PHONE_GEO as JSON
+-- {x, y, width, height} in logical pixels.
+$ASPECT = 1344.0 / 2992.0
+if env("PHONED_ASPECT") != "" then
+  $ASPECT = to_number(env("PHONED_ASPECT"))
 end
-if env("PHONED_PHONE_GEO") != "" then
+$TERM_GEO = nil
+$PHONE_GEO = nil
+if env("PHONED_TERM_GEO") != "" and env("PHONED_PHONE_GEO") != "" then
+  $TERM_GEO = json_parse(env("PHONED_TERM_GEO"))
   $PHONE_GEO = json_parse(env("PHONED_PHONE_GEO"))
 end
 
@@ -94,6 +101,33 @@ function place($w, $geo)
   send comp "comp.window.place" body=$b
   if $rc != 0 then
     fail("place " .. $w.app_id .. " refused: " .. json_encode($reply))
+  end
+end
+
+# Tile: the mirror bare in the right slot at the phone's aspect, the
+# terminal in the left slot. Each step is idempotent, so restored tiles stay.
+function tile($term, $phone)
+  $b = {id: $phone.id, generation: $phone.generation, show: false}
+  send comp "comp.window.decorations" body=$b
+  if $rc != 0 then
+    eprint("phoned: hiding the mirror's title bar refused: " .. json_encode($reply))
+  end
+  $b = {output: $phone.output, workspace: $phone.workspace, spec: {slot: "right", aspect: $ASPECT, fill: true}}
+  send comp "comp.tiles.split" body=$b
+  if $rc != 0 then
+    fail("tile split refused: " .. json_encode($reply))
+  end
+  $phone = find_win("scrcpy", $phone.workspace)
+  $b = {id: $phone.id, generation: $phone.generation, placement: "tiled", slot: "right"}
+  send comp "comp.window.place_as" body=$b
+  if $rc != 0 then
+    fail("tile scrcpy refused: " .. json_encode($reply))
+  end
+  $term = find_win("mix.term", $term.workspace)
+  $b = {id: $term.id, generation: $term.generation, placement: "tiled", slot: "left"}
+  send comp "comp.window.place_as" body=$b
+  if $rc != 0 then
+    fail("tile terminal refused: " .. json_encode($reply))
   end
 end
 
@@ -233,11 +267,15 @@ if $term == nil then
     fail("terminal window did not appear")
   end
 end
-place($term, $TERM_GEO)
-
 if $phone == nil then $phone = wait_win("scrcpy", $ws) end
 if $phone == nil then
   fail("scrcpy window did not appear (is the phone on adb? adb devices)")
 end
-place($phone, $PHONE_GEO)
+if $TERM_GEO != nil then
+  place($term, $TERM_GEO)
+  place($phone, $PHONE_GEO)
+else
+  tile($term, $phone)
+end
+$term = find_win("mix.term", $ws)
 send comp "comp.window.focus" id=$term.id generation=$term.generation
